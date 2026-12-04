@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -60,7 +61,7 @@ function buildQrMatrix(value, quietZone = 2) {
   return matrix;
 }
 
-function renderCompactQr(value) {
+export function renderCompactQr(value) {
   const matrix = buildQrMatrix(value);
   const rows = [];
 
@@ -155,6 +156,8 @@ export class WhatsAppRuntime {
       user: null,
       lastQrAt: null,
       currentQrText: null,
+      currentQr: null,
+      connectedAt: null,
       lastDisconnect: null,
       authDir,
       runtimeFile
@@ -194,6 +197,10 @@ export class WhatsAppRuntime {
 
   async #startInternal({ printQrToTerminal }) {
     await this.initialize();
+    this.closing = false;
+    // Never leave an older socket alive beside the new one: two sockets on the
+    // same credentials make WhatsApp close one with connection_replaced.
+    this.#endSocket(this.socket);
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
     const { version } = await fetchLatestWaWebVersion();
 
@@ -259,7 +266,13 @@ export class WhatsAppRuntime {
     });
 
     socket.ev.on("connection.update", (update) => {
+      if (this.socket !== socket) {
+        // A socket we already replaced or ended; its events are stale.
+        return;
+      }
+
       if (update.qr) {
+        this.state.currentQr = update.qr;
         this.state.lastQrAt = new Date().toISOString();
         this.state.status = "awaiting_qr_scan";
         this.state.currentQrText = this.#renderQr(update.qr);
@@ -279,6 +292,8 @@ export class WhatsAppRuntime {
         this.state.user = socket.user ?? null;
         this.state.lastDisconnect = null;
         this.state.currentQrText = null;
+        this.state.currentQr = null;
+        this.state.connectedAt = new Date().toISOString();
         this.state.hasCreds = this.hasSavedCreds();
         this.store.updateMeta({
           lastConnection: {
@@ -293,8 +308,10 @@ export class WhatsAppRuntime {
         const label = disconnectLabel(code);
         this.state.status =
           code === DisconnectReason.loggedOut ? "logged_out" : "disconnected";
+        this.state.connectedAt = null;
         if (code === DisconnectReason.loggedOut) {
           this.state.currentQrText = null;
+          this.state.currentQr = null;
         }
         this.state.lastDisconnect = {
           code,
@@ -324,6 +341,69 @@ export class WhatsAppRuntime {
     });
 
     return socket;
+  }
+
+  #endSocket(socket) {
+    if (!socket) {
+      return;
+    }
+
+    try {
+      socket.ev.removeAllListeners();
+    } catch {
+      // older Baileys builds have no removeAllListeners on the buffered emitter
+    }
+
+    try {
+      socket.end(undefined);
+    } catch {
+      // already closed
+    }
+  }
+
+  /** Close the live socket without logging out and without auto-reconnecting. */
+  async stop() {
+    this.closing = true;
+    const socket = this.socket;
+    this.socket = null;
+    this.#endSocket(socket);
+    this.state.status = "stopped";
+    this.state.connectedAt = null;
+    this.state.currentQr = null;
+    this.state.currentQrText = null;
+    await this.store.save().catch(() => {});
+  }
+
+  /**
+   * Unlink this device from the WhatsApp account, then move the local auth
+   * state aside (never deleted) so the next connect starts a fresh QR link.
+   */
+  async logout() {
+    const socket = this.socket;
+    if (socket && this.state.status === "connected") {
+      this.closing = true;
+      await socket.logout().catch(() => {});
+    }
+
+    await this.stop();
+    const archived = await this.archiveAuth("logout");
+    this.state.status = "not_linked";
+    this.state.user = null;
+    return archived;
+  }
+
+  /** Move the auth directory aside; returns the new path, or null if there was none. */
+  async archiveAuth(reason = "archived") {
+    if (!existsSync(authDir)) {
+      return null;
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const target = `${authDir}.${reason}-${stamp}`;
+    await fs.rename(authDir, target);
+    await fs.mkdir(authDir, { recursive: true });
+    this.state.hasCreds = this.hasSavedCreds();
+    return target;
   }
 
   on(eventName, listener) {

@@ -1,6 +1,18 @@
 import { ControllerConfigStore } from "./controller-config.mjs";
 import { getControllerProcessStatus } from "./controller-process.mjs";
+import { readRelayHost } from "./relay-host-client.mjs";
 import { WhatsAppRuntime } from "./runtime.mjs";
+
+const relayHost = await readRelayHost();
+if (relayHost) {
+  process.stdout.write(`status: ${relayHost.status}\n`);
+  process.stdout.write("live_session_owner: relay_host\n");
+  if (relayHost.user) process.stdout.write(`user: ${relayHost.user}\n`);
+  if (relayHost.lastDisconnect?.label) {
+    process.stdout.write(`last_disconnect: ${relayHost.lastDisconnect.label}\n`);
+  }
+  process.exit(relayHost.status === "connected" ? 0 : 1);
+}
 
 const runtime = new WhatsAppRuntime({
   logLevel: process.env.WHATSAPP_LOG_LEVEL ?? "error"

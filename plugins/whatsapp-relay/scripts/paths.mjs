@@ -1,11 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 export const pluginRoot = path.resolve(scriptDir, "..");
 export const repoRoot = path.resolve(pluginRoot, "..", "..");
-export const dataDir = path.join(pluginRoot, "data");
+// WHATSAPP_RELAY_DATA_DIR lets the relay host, the MCP server and the admin
+// app share one data directory regardless of which checkout launched them.
+export const dataDir = process.env.WHATSAPP_RELAY_DATA_DIR
+  ? path.resolve(process.env.WHATSAPP_RELAY_DATA_DIR)
+  : path.join(pluginRoot, "data");
 export const authDir = path.join(dataDir, "auth");
 export const storeFile = path.join(dataDir, "store.json");
 export const runtimeFile = path.join(dataDir, "runtime.json");
@@ -15,6 +20,9 @@ export const controllerStateFile = path.join(dataDir, "controller-state.json");
 export const controllerLogFile = path.join(dataDir, "controller.log");
 export const controllerOutboxDir = path.join(dataDir, "controller-outbox");
 export const controllerOutboxFailedDir = path.join(dataDir, "controller-outbox.failed");
+export const hostStateFile = path.join(dataDir, "relay-host.json");
+export const hostTokenFile = path.join(dataDir, "relay-host.token");
+export const hostLogFile = path.join(dataDir, "relay-host.log");
 export const controllerDaemonScript = path.join(scriptDir, "controller-daemon.mjs");
 export const globalControllerOwnerFile = path.join(
   process.env.HOME ?? repoRoot,

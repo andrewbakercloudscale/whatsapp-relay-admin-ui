@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -13,6 +15,7 @@ import {
   startControllerDaemon,
   stopControllerDaemon
 } from "./controller-process.mjs";
+import { readRelayHost, relayHostRequest, renderQrText } from "./relay-host-client.mjs";
 import { credsFile, storeFile } from "./paths.mjs";
 import { WhatsAppRuntime } from "./runtime.mjs";
 import { normalizeTtsProvider } from "./voice-replier.mjs";
@@ -64,24 +67,46 @@ function formatQrBlock(qrText) {
   return ["```text", qrText.trimEnd(), "```"].join("\n");
 }
 
+let storeMtimeMs = 0;
+
+// When another process owns the live session it is also the one writing
+// store.json, so re-read it whenever it changes instead of serving the copy
+// loaded at startup.
+async function refreshStoreIfOwnedElsewhere(bridgeState) {
+  if (!bridgeState.ownsLiveSession) {
+    return;
+  }
+
+  const stat = await fs.stat(storeFile).catch(() => null);
+  if (stat && stat.mtimeMs !== storeMtimeMs) {
+    await runtime.store.load();
+    storeMtimeMs = stat.mtimeMs;
+  }
+}
+
 async function getBridgeState() {
-  const [config, processStatus] = await Promise.all([
+  const [config, processStatus, relayHost] = await Promise.all([
     controllerConfigStore.load(),
-    getControllerProcessStatus()
+    getControllerProcessStatus(),
+    readRelayHost()
   ]);
 
   return {
     config,
     processStatus,
-    ownsLiveSession: config.enabled && processStatus.running
+    relayHost,
+    ownsLiveSession: Boolean(relayHost) || (config.enabled && processStatus.running)
   };
 }
 
 async function ensureDirectRuntimeAvailable(action) {
   const bridgeState = await getBridgeState();
   if (bridgeState.ownsLiveSession) {
+    const owner = bridgeState.relayHost
+      ? "the WhatsApp Relay host (menu bar app)"
+      : "the WhatsApp controller bridge";
     throw new Error(
-      `${action} is unavailable while the WhatsApp controller bridge is running because the daemon owns the live WhatsApp session. Stop the bridge or use cached data.`
+      `${action} is unavailable because ${owner} owns the live WhatsApp session. Use cached data.`
     );
   }
 
@@ -194,6 +219,28 @@ server.tool(
   {},
   async () => {
     try {
+      const bridgeState = await getBridgeState();
+      if (bridgeState.relayHost) {
+        const status = await relayHostRequest("POST", "/v1/connect");
+        if (status.status === "connected") {
+          return textResult(`WhatsApp is already connected as ${status.user ?? "unknown"}.`);
+        }
+        if (!status.qr) {
+          return textResult(
+            `WhatsApp Relay host status: ${status.status}. Open the WhatsApp Relay menu bar app and choose Connect to see the QR code.`
+          );
+        }
+        return textResult(
+          [
+            "Scan this QR code (or use Connect in the WhatsApp Relay menu bar app).",
+            "",
+            formatQrBlock(renderQrText(status.qr)),
+            "",
+            "WhatsApp -> Settings -> Linked Devices -> Link a Device"
+          ].join("\n")
+        );
+      }
+
       const result = await runtime.startAuthFlow();
       if (result.status === "connected") {
         return textResult(
@@ -225,6 +272,23 @@ server.tool(
   async () => {
     const summary = runtime.summary();
     const bridgeState = await getBridgeState();
+    if (bridgeState.relayHost) {
+      const host = bridgeState.relayHost;
+      const lines = [
+        `status: ${host.status}`,
+        "live_session_owner: relay_host",
+        `credentials: ${host.hasCreds ? "present" : "missing"}`,
+        `cache_file: ${storeFile}`,
+        `recent_chat_count: ${host.recentChatCount ?? 0}`
+      ];
+      if (host.user) lines.push(`user: ${host.user}`);
+      if (host.connectedAt) lines.push(`connected_since: ${host.connectedAt}`);
+      if (host.lastDisconnect?.label) lines.push(`last_disconnect: ${host.lastDisconnect.label}`);
+      if (host.status !== "connected") {
+        lines.push("next_step: open the WhatsApp Relay menu bar app (Connect / Reconnect)");
+      }
+      return textResult(lines.join("\n"));
+    }
     const status =
       bridgeState.ownsLiveSession && summary.status === "idle"
         ? bridgeState.processStatus.process.whatsappStatus ?? "connected_via_bridge"
@@ -464,6 +528,7 @@ server.tool(
   },
   async ({ limit = 20, query, unreadOnly = false }) => {
     try {
+      await refreshStoreIfOwnedElsewhere(await getBridgeState());
       const chats = runtime.store.listChats({ limit, query, unreadOnly });
       if (!chats.length) {
         return textResult("No chats matched the requested filter.");
@@ -486,6 +551,7 @@ server.tool(
   },
   async ({ chatId, chatName, limit = 20 }) => {
     try {
+      await refreshStoreIfOwnedElsewhere(await getBridgeState());
       const chat = resolveChatOrError({ chatId, chatName });
       const messages = runtime.store.getMessages(chat.id, limit);
 
@@ -550,6 +616,7 @@ server.tool(
   },
   async ({ chatId, chatName, text }) => {
     try {
+      await refreshStoreIfOwnedElsewhere(await getBridgeState());
       const chat = resolveChatOrError({ chatId, chatName });
       const bridgeState = await getBridgeState();
 
@@ -561,8 +628,14 @@ server.tool(
             text
           }
         });
+        const hostStatus = bridgeState.relayHost?.status;
+        const via = bridgeState.relayHost ? "the WhatsApp Relay host" : "the controller bridge";
+        const warning =
+          hostStatus && hostStatus !== "connected"
+            ? ` WARNING: the relay host is ${hostStatus}; the message will send once it reconnects.`
+            : "";
         return textResult(
-          `Queued message to ${chat.displayName} (${chat.id}) through the controller bridge.`
+          `Queued message to ${chat.displayName} (${chat.id}) through ${via}.${warning}`
         );
       }
 

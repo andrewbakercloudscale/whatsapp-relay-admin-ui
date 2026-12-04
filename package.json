@@ -16,7 +16,8 @@
     "whatsapp:tts:smoke": "node ./plugins/whatsapp-relay/scripts/voice-replier-smoke.mjs",
     "check": "node --check ./plugins/whatsapp-relay/scripts/*.mjs ./scripts/*.mjs",
     "test": "node --test ./plugins/whatsapp-relay/scripts/*.test.mjs ./scripts/*.test.mjs",
-    "release:prepare": "node ./scripts/release.mjs"
+    "release:prepare": "node ./scripts/release.mjs",
+    "whatsapp:host": "node ./plugins/whatsapp-relay/scripts/relay-host.mjs"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",

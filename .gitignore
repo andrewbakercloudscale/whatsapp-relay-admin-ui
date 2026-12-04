@@ -12,3 +12,9 @@ plugins/whatsapp-relay/data/runtime.json
 
 npm-debug.log*
 .worktrees
+.omc/
+.build/
+macos/.build/
+macos/dist/
+plugins/whatsapp-relay/data/relay-host*
+*.bak-*
