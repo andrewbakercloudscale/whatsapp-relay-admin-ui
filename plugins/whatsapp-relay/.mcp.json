@@ -2,13 +2,10 @@
   "mcpServers": {
     "whatsapp-relay": {
       "type": "stdio",
-      "command": "/opt/homebrew/opt/node@20/bin/node",
+      "command": "node",
       "args": [
-        "/Users/cp363412/Desktop/github/whatsapp-proxy/plugins/whatsapp-relay/scripts/mcp-server.mjs"
-      ],
-      "env": {
-        "WHATSAPP_RELAY_DATA_DIR": "/Users/cp363412/Desktop/github/whatsapp-proxy/plugins/whatsapp-relay/data"
-      }
+        "./plugins/whatsapp-relay/scripts/mcp-server.mjs"
+      ]
     }
   }
 }
