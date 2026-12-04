@@ -141,6 +141,44 @@ struct ActionButtons: View {
     }
 }
 
+/// Last incoming message: proof that traffic is actually flowing.
+struct LastMessageView: View {
+    let message: LastMessage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Last message in").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if let message {
+                    Text([RelayModel.clockTime(message.at), RelayModel.relativeTime(message.at)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let message {
+                Text(message.isGroup ? "\(message.from) in \(message.chatName)" : message.from)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text(message.preview)
+                    .font(.callout)
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if !message.live {
+                    Text("From the cache. Nothing new has arrived since the service started.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("No incoming messages yet").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 struct EventList: View {
     let events: [HostEvent]
 
@@ -169,6 +207,9 @@ struct MenuContent: View {
         VStack(alignment: .leading, spacing: 12) {
             StatusHeader(model: model)
             DetailRows(model: model)
+            if model.serviceError == nil {
+                LastMessageView(message: model.status?.lastMessage)
+            }
             Divider()
             ActionButtons(model: model, showQR: openWindow)
             Divider()
@@ -217,6 +258,9 @@ struct MainWindowView: View {
                     .foregroundStyle(.green)
             }
 
+            if model.serviceError == nil && model.status?.qr == nil {
+                LastMessageView(message: model.status?.lastMessage)
+            }
             DetailRows(model: model)
             ActionButtons(model: model, showQR: {})
 

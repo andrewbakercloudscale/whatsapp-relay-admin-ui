@@ -194,11 +194,26 @@ final class RelayModel: ObservableObject {
         return "+" + (number.split(separator: ":").first.map(String.init) ?? number)
     }
 
-    static func relativeTime(_ iso: String?) -> String? {
+    static func date(_ iso: String?) -> Date? {
         guard let iso else { return nil }
         let parser = ISO8601DateFormatter()
         parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: iso) else { return nil }
+        if let date = parser.date(from: iso) { return date }
+        parser.formatOptions = [.withInternetDateTime]
+        return parser.date(from: iso)
+    }
+
+    /// "Today 19:42", "Yesterday 08:15", "27 Nov 20:01".
+    static func clockTime(_ iso: String?) -> String? {
+        guard let date = date(iso) else { return nil }
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(date) { return "Today \(time)" }
+        if Calendar.current.isDateInYesterday(date) { return "Yesterday \(time)" }
+        return date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+    }
+
+    static func relativeTime(_ iso: String?) -> String? {
+        guard let date = date(iso) else { return nil }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())

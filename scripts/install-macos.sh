@@ -99,6 +99,9 @@ install_agent() {
 </plist>
 PLIST_EOF
   plutil -lint "${PLIST}" >/dev/null
+  # Same sensitivity as the auth dir beside it.
+  touch "${DATA_DIR}/relay-host.log"
+  chmod 600 "${DATA_DIR}/relay-host.log"
   launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
   # bootout returns before the job is gone; bootstrapping too early fails with EIO.
   local attempt

@@ -27,6 +27,18 @@ import {
   hostTokenFile
 } from "./paths.mjs";
 import { WhatsAppRuntime } from "./runtime.mjs";
+import {
+  extractMessageText,
+  extractMessageType,
+  normalizeTimestamp,
+  preferredChatName
+} from "./store.mjs";
+
+// libsignal prints whole session records (key material) with console.log.
+// Keep that out of the log file; the host logs through log() below.
+console.log = () => {};
+console.info = () => {};
+console.debug = () => {};
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.WHATSAPP_RELAY_HOST_PORT ?? 47321);
@@ -49,8 +61,71 @@ const host = {
   events: [],
   lastStatus: null,
   processingOutbox: false,
-  shuttingDown: false
+  shuttingDown: false,
+  lastMessage: null,
+  lastActivityAt: null
 };
+
+const PREVIEW_WORDS = 20;
+
+function preview(text, type) {
+  if (!text) {
+    return `[${type ?? "message"}]`;
+  }
+  const words = text.trim().split(/\s+/);
+  return words.slice(0, PREVIEW_WORDS).join(" ") + (words.length > PREVIEW_WORDS ? " …" : "");
+}
+
+function chatName(chatId) {
+  const chats = runtime.store.data.chats ?? {};
+  const contacts = runtime.store.data.contacts ?? {};
+  return chats[chatId] ? preferredChatName(chats[chatId], contacts[chatId]) : chatId;
+}
+
+function isIncoming(chatId, fromMe) {
+  return !fromMe && chatId && chatId !== "status@broadcast" && !chatId.endsWith("@newsletter");
+}
+
+function rememberLastMessage(entry) {
+  if (!host.lastMessage || (entry.timestamp ?? 0) >= (host.lastMessage.timestamp ?? 0)) {
+    host.lastMessage = entry;
+  }
+}
+
+/** Newest incoming message already in the cache, so the UI has one before live traffic. */
+function seedLastMessage() {
+  for (const [chatId, list] of Object.entries(runtime.store.data.messages ?? {})) {
+    for (const message of list ?? []) {
+      if (!isIncoming(chatId, message.fromMe)) continue;
+      rememberLastMessage({
+        timestamp: message.timestamp ?? 0,
+        chatId,
+        chatName: chatName(chatId),
+        isGroup: chatId.endsWith("@g.us"),
+        from: message.pushName || message.participant || chatName(chatId),
+        preview: preview(message.text, message.messageType),
+        live: false
+      });
+    }
+  }
+}
+
+function onMessagesUpsert({ messages = [] } = {}) {
+  host.lastActivityAt = new Date().toISOString();
+  for (const message of messages) {
+    const chatId = message?.key?.remoteJid;
+    if (!isIncoming(chatId, message?.key?.fromMe)) continue;
+    rememberLastMessage({
+      timestamp: normalizeTimestamp(message.messageTimestamp) ?? Math.floor(Date.now() / 1000),
+      chatId,
+      chatName: chatName(chatId),
+      isGroup: chatId.endsWith("@g.us"),
+      from: message.pushName || message.key?.participant || chatName(chatId),
+      preview: preview(extractMessageText(message.message), extractMessageType(message.message)),
+      live: true
+    });
+  }
+}
 
 function log(message) {
   process.stdout.write(`[${new Date().toISOString()}] ${message}\n`);
@@ -116,6 +191,10 @@ function snapshot() {
     qrExpiresAt: host.qrDeadline ? new Date(host.qrDeadline).toISOString() : null,
     blockedBy: host.blockedBy,
     recentChatCount: summary.recentChatCount,
+    lastMessage: host.lastMessage
+      ? { ...host.lastMessage, at: new Date(host.lastMessage.timestamp * 1000).toISOString() }
+      : null,
+    lastActivityAt: host.lastActivityAt,
     dataDir,
     hostStartedAt: host.startedAt,
     updatedAt: new Date().toISOString(),
@@ -125,8 +204,9 @@ function snapshot() {
 
 async function writeStateFile() {
   const state = snapshot();
-  // The QR is short-lived and only needed by the admin API; keep it off disk.
+  // The QR and message preview are for the admin API only; keep them off disk.
   delete state.qr;
+  delete state.lastMessage;
   const temp = `${hostStateFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(temp, JSON.stringify(state, null, 2));
   await fs.rename(temp, hostStateFile);
@@ -385,6 +465,8 @@ await runtime.initialize();
 const token = await loadOrCreateToken();
 
 runtime.on("connection.update", () => noteStatusChange());
+runtime.on("messages.upsert", onMessagesUpsert);
+seedLastMessage();
 
 recordEvent("host_started", `data=${dataDir}`);
 startAdminServer(token);

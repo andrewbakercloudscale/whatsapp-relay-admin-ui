@@ -30,6 +30,15 @@ struct DisconnectInfo: Decodable, Hashable {
     let at: String?
 }
 
+struct LastMessage: Decodable, Hashable {
+    let at: String
+    let chatName: String
+    let isGroup: Bool
+    let from: String
+    let preview: String
+    let live: Bool
+}
+
 struct HostStatus: Decodable {
     let pid: Int
     let status: String
@@ -43,6 +52,8 @@ struct HostStatus: Decodable {
     let qrExpiresAt: String?
     let blockedBy: String?
     let recentChatCount: Int?
+    let lastMessage: LastMessage?
+    let lastActivityAt: String?
     let hostStartedAt: String?
     let events: [HostEvent]
 }

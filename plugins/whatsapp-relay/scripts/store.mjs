@@ -15,7 +15,7 @@ function emptyStore() {
   };
 }
 
-function normalizeTimestamp(value) {
+export function normalizeTimestamp(value) {
   if (value === undefined || value === null) {
     return null;
   }
@@ -130,7 +130,7 @@ export function extractAudioMessage(message) {
   return payload.audioMessage;
 }
 
-function preferredChatName(chat, contact) {
+export function preferredChatName(chat, contact) {
   return (
     chat.name ||
     chat.subject ||
