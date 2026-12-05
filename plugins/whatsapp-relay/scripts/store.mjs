@@ -108,8 +108,8 @@ export function extractMessageText(message) {
     return payload.pollCreationMessage.name;
   }
 
-  const firstKey = Object.keys(payload)[0];
-  return firstKey ? `[${firstKey}]` : "";
+  const type = extractMessageType(message);
+  return type && type !== "unknown" ? `[${type}]` : "";
 }
 
 export function extractMessageType(message) {

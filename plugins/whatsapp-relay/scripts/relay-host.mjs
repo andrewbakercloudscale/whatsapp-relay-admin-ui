@@ -97,7 +97,10 @@ const TYPE_LABELS = {
 };
 
 function preview(text, type) {
-  if (!text) {
+  // The store keeps "[imageMessage]" as the text of media without a caption.
+  const placeholder = /^\[(\w+)\]$/.exec(text ?? "");
+  if (placeholder) type = placeholder[1];
+  if (!text || placeholder) {
     return `[${TYPE_LABELS[type] ?? type ?? "message"}]`;
   }
   const words = text.trim().split(/\s+/);
@@ -124,7 +127,7 @@ function rememberLastMessage(entry) {
 function seedLastMessage() {
   for (const [chatId, list] of Object.entries(runtime.store.data.messages ?? {})) {
     for (const message of list ?? []) {
-      if (!isIncoming(chatId, message.fromMe) || SILENT_TYPES.has(message.messageType)) continue;
+      if (!isIncoming(chatId, message.fromMe) || SILENT_TYPES.has(message.messageType) || SILENT_TYPES.has(/^\[(\w+)\]$/.exec(message.text ?? "")?.[1])) continue;
       rememberLastMessage({
         timestamp: message.timestamp ?? 0,
         chatId,
