@@ -124,7 +124,7 @@ function rememberLastMessage(entry) {
 function seedLastMessage() {
   for (const [chatId, list] of Object.entries(runtime.store.data.messages ?? {})) {
     for (const message of list ?? []) {
-      if (!isIncoming(chatId, message.fromMe) || (!message.text && SILENT_TYPES.has(message.messageType))) continue;
+      if (!isIncoming(chatId, message.fromMe) || SILENT_TYPES.has(message.messageType)) continue;
       rememberLastMessage({
         timestamp: message.timestamp ?? 0,
         chatId,
@@ -145,7 +145,7 @@ function onMessagesUpsert({ messages = [] } = {}) {
     if (!isIncoming(chatId, message?.key?.fromMe)) continue;
     const type = extractMessageType(message.message);
     const text = extractMessageText(message.message);
-    if (!text && SILENT_TYPES.has(type)) continue;
+    if (SILENT_TYPES.has(type)) continue;
     rememberLastMessage({
       timestamp: normalizeTimestamp(message.messageTimestamp) ?? Math.floor(Date.now() / 1000),
       chatId,
