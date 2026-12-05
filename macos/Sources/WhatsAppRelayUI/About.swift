@@ -99,12 +99,12 @@ struct AboutView: View {
                 Text("WhatsApp Relay UI").font(.largeTitle.weight(.bold))
                 Text("Version \(AppInfo.version) (\(AppInfo.commit))").font(.title3.weight(.medium)).monospacedDigit()
                     .foregroundStyle(Theme.brand)
-                Text("Keeps OpenAI Codex and Anthropic Claude connected to your WhatsApp, on one number or several: one always-on service, a status icon in the menu bar, a QR screen to link, and an alert when it drops.")
+                Text("Keeps OpenAI Codex and Anthropic Claude connected to your WhatsApp, on one number or several: one always running service, a status icon in the menu bar, a QR screen to link, and an alert when it drops.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button { ShareApp.show() } label: { Label("Share with a friend", systemImage: "square.and.arrow.up") }
                         .buttonStyle(FilledButton(color: Theme.blue))
-                        .help("Send the one-line install by Messages, WhatsApp, Mail or AirDrop")
+                        .help("Send the one line install by Messages, WhatsApp, Mail or AirDrop")
                     Button {
                         ShareApp.copy()
                         copied = true

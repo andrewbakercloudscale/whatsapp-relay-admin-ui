@@ -1,7 +1,7 @@
 # WhatsApp Relay UI
 
 Keeps OpenAI Codex, Claude Code and Claude Desktop connected to your WhatsApp, on one
-number or several. One always-on background service owns the WhatsApp sessions, and a menu
+number or several. One always running background service owns the WhatsApp sessions, and a menu
 bar app shows whether each is up (green / orange / red), the last message that came in, a
 QR screen to link, and an alert when one drops.
 
@@ -30,7 +30,7 @@ Then **restart Codex / Claude Code / Claude Desktop**. Run the same line again t
 - Options: `... | bash -s -- --no-codex` (leave Codex alone), `--no-claude` (leave Claude
   alone), `--no-migrate`.
 - Reading and sending work from every client. The WhatsApp → Codex *controller* tools
-  (drive a Codex session from your phone) are Codex-only.
+  (drive a Codex session from your phone) work in Codex only.
 - New Mac, or not linked yet? The app opens its window with a QR code as soon as it starts:
   scan it from WhatsApp → Settings → Linked Devices → Link a Device (see
   [First run](#first-run-link-with-a-qr-code)). Or menu bar icon → **Connect with QR**.
@@ -49,7 +49,7 @@ rm -rf ~/Applications/WhatsApp\ Relay\ UI.app ~/.local/share/whatsapp-relay-ui
 
 ## Screens
 
-All screenshots use made-up demo data (`WhatsAppRelayUI --demo setup|single|multi|qr|add|down`).
+All screenshots use invented demo data (`WhatsAppRelayUI --demo setup|single|multi|qr|add|down`).
 
 ### Menu bar icon
 
@@ -84,7 +84,7 @@ shows About, and quits the menu bar app (the service keeps running).
 ### When it drops
 
 The card turns red with the reason (`connection closed`, `bad session (500)`, `logged out
-from the phone`…) and the recent-events list shows when. If an account stays down for 90
+from the phone`…) and the Recent events list shows when. If an account stays down for 90
 seconds you get a notification and the window opens; you get another when it is back. At
 login the app checks once after 25 seconds and pops up if anything is wrong.
 
@@ -112,7 +112,7 @@ Link a second number (a work phone, a WhatsApp Business number) to the same rela
 - Removing an account unlinks it and moves its files to
   `~/Library/Application Support/WhatsAppRelayUI/accounts.removed/` (not deleted). The main
   account can be unlinked but not removed.
-- Each linked Mac uses one of WhatsApp's 4 linked-device slots on that phone.
+- Each linked Mac uses one of WhatsApp's 4 linked device slots on that phone.
 
 ## Using it from Codex and Claude
 
@@ -129,8 +129,8 @@ book club on my Work WhatsApp that I'm running late"). The tools:
 | `whatsapp_add_account` | Link another number; returns its QR code. |
 
 Every tool takes an optional `account` (name, id or phone number); without it they use
-the main account. The phone-control tools (`whatsapp_*controller*`, driving a Codex
-session from WhatsApp) are Codex-only and main-account-only.
+the main account. The phone control tools (`whatsapp_*controller*`, driving a Codex
+session from WhatsApp) work in Codex only, and on the main account only.
 
 ### About
 
@@ -150,8 +150,8 @@ and overwrote the others' copies.
 |---|---|
 | `scripts/relay-host.mjs` | The only process that holds the sockets (one per account). Run by launchd at login, restarted if it exits. Publishes `data/relay-host.json`, sends the MCP outbox, archives auth on unlink, reclaims a replaced session after 60s, stops issuing QR codes after 3 min unscanned. |
 | Admin API | `127.0.0.1:47321`, bearer token in `relay-host.token` (0600), refuses requests with an `Origin` header. `GET /v1/status` (all accounts), `POST /v1/accounts {label}` (add + QR), `POST /v1/accounts/<id>/connect` / `reconnect` / `disconnect`, `PATCH /v1/accounts/<id> {label}`, `DELETE /v1/accounts/<id>`, `GET /v1/health` (no auth). The old `POST /v1/connect` etc. act on the main account. |
-| `mcp-server.mjs` | When the host is alive: sends via the outbox, re-reads `store.json` when it changes, gets QR and status from the host. Without a host it behaves as upstream. |
-| `runtime.mjs` | Raw QR exposed, `stop()` / `logout()` / `archiveAuth()`, never two sockets in one process, stale-socket events ignored. |
+| `mcp-server.mjs` | When the host is alive: sends via the outbox, reloads `store.json` when it changes, gets QR and status from the host. Without a host it behaves as upstream. |
+| `runtime.mjs` | Raw QR exposed, `stop()` / `logout()` / `archiveAuth()`, never two sockets in one process, events from stale sockets ignored. |
 | Baileys 7.0.2 | Upgraded from 7.0.0-rc14, which stopped receiving new messages around 2 Dec 2026 and dropped with `code_500` hourly. 7.0.2 also fixes three security advisories and stops libsignal logging session keys. |
 | `macos/` | `WhatsApp Relay UI.app`: menu bar "WA" icon in the status colour, status/QR window, Connect / Reconnect / Disconnect / Restart service / Open log, notifications, login popup when not healthy. |
 

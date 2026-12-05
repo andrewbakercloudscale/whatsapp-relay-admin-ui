@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs or updates WhatsApp Relay (always-on service + menu bar app) in one go:
+# Installs or updates WhatsApp Relay (always running service and menu bar app) in one go:
 #
 #     curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-ui/main/get.sh | bash
 #

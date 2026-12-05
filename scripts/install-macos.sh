@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the WhatsApp Relay UI host (always-on launchd agent) and the menu bar
+# Install the WhatsApp Relay UI host (always running launchd agent) and the menu bar
 # admin app, and point Codex's whatsapp-relay plugin at this checkout.
 set -euo pipefail
 
