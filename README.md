@@ -1,4 +1,4 @@
-# WhatsApp Relay UI — always-on host + menu bar admin
+# WhatsApp Relay UI
 
 Keeps OpenAI Codex, Claude Code and Claude Desktop connected to your WhatsApp, on one
 number or several. One always-on background service owns the WhatsApp sessions, and a menu

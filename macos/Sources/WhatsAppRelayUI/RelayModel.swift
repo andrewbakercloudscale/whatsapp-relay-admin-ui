@@ -95,7 +95,7 @@ final class RelayModel: ObservableObject {
         case "connected": return "Connected"
         case "connecting": return "Connecting…"
         case "awaiting_qr_scan": return "Waiting for QR scan"
-        case "not_linked": return "Not linked — scan a QR code"
+        case "not_linked": return "Not linked: scan a QR code"
         case "stopped": return "Stopped"
         case "blocked": return "Blocked by another relay process"
         case "disconnected": return "Disconnected (\(describeDisconnect(account.lastDisconnect?.label ?? "unknown")))"
@@ -167,7 +167,7 @@ final class RelayModel: ObservableObject {
         case "account_removed": return ("Account removed: \(detail.split(separator: ";").first.map(String.init) ?? "")", "minus.circle.fill", Theme.slate)
         case "account_renamed": return ("Renamed to \(detail)", "pencil.circle.fill", Theme.blue)
         case "duplicate_account": return ("Already linked: \(detail)", "exclamationmark.triangle.fill", Theme.amber)
-        default: return (event.kind.replacingOccurrences(of: "_", with: " ") + (detail.isEmpty ? "" : " — \(detail)"), "circle.fill", Theme.slate)
+        default: return (event.kind.replacingOccurrences(of: "_", with: " ") + (detail.isEmpty ? "" : ": \(detail)"), "circle.fill", Theme.slate)
         }
     }
 
