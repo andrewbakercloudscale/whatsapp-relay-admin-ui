@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 @main
-struct WhatsAppRelayBarApp: App {
+struct WhatsAppRelayUIApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
@@ -19,8 +19,8 @@ struct MenuBarLabel: View {
     @ObservedObject var model: RelayModel
 
     var body: some View {
-        Image(nsImage: MenuBarIcon.image(symbol: model.menuBarSymbol, health: model.health))
-            .accessibilityLabel("WhatsApp Relay: \(model.headline)")
+        Image(nsImage: MenuBarIcon.image(health: model.health))
+            .accessibilityLabel("WhatsApp Relay UI: \(model.headline)")
     }
 }
 
@@ -41,7 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // First run: register as a login item so the login popup works.
-        let key = "didOfferLaunchAtLogin"
+        // Keyed by path: a renamed or moved app is a new login item.
+        let key = "didOfferLaunchAtLogin:\(Bundle.main.bundlePath)"
         if !UserDefaults.standard.bool(forKey: key) {
             UserDefaults.standard.set(true, forKey: key)
             model.launchAtLogin = true
@@ -59,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window == nil {
             let hosting = NSHostingController(rootView: MainWindowView(model: model))
             let newWindow = NSWindow(contentViewController: hosting)
-            newWindow.title = "WhatsApp Relay"
+            newWindow.title = "WhatsApp Relay UI"
             newWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             newWindow.isReleasedWhenClosed = false
             newWindow.center()

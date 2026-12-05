@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Installs or updates WhatsApp Relay (always-on service + menu bar app) in one go:
 #
-#     curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-admin-ui/main/get.sh | bash
+#     curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-ui/main/get.sh | bash
 #
 # Run the same line again to update. Options after `bash -s --` are passed on,
 # e.g. `... | bash -s -- --no-codex`.
 set -euo pipefail
 
-readonly REPO="andrewbakercloudscale/whatsapp-relay-admin-ui"
-readonly DEST="${WA_RELAY_DIR:-${HOME}/.local/share/whatsapp-relay-admin-ui}"
+readonly REPO="andrewbakercloudscale/whatsapp-relay-ui"
+readonly DEST="${WA_RELAY_DIR:-${HOME}/.local/share/whatsapp-relay-ui}"
+# Where installs kept the checkout before the project was renamed.
+readonly OLD_DEST="${HOME}/.local/share/whatsapp-relay-admin-ui"
 
 usage() {
   cat <<USAGE
@@ -20,7 +22,7 @@ usage: get.sh [--no-codex] [--no-migrate] [--help]
   --no-migrate  do not copy the WhatsApp session from an earlier install
 
 environment:
-  WA_RELAY_DIR  where to keep the checkout (default ~/.local/share/whatsapp-relay-admin-ui)
+  WA_RELAY_DIR  where to keep the checkout (default ~/.local/share/whatsapp-relay-ui)
 
 Needs macOS 14+, git, Node.js 20+ and the Xcode command line tools.
 USAGE
@@ -57,6 +59,11 @@ check_dependencies() {
 }
 
 fetch_source() {
+  if [[ ! -e "${DEST}" && -d "${OLD_DEST}/.git" && -z "${WA_RELAY_DIR:-}" ]]; then
+    log "Moving ${OLD_DEST} to ${DEST} (project renamed)"
+    mv "${OLD_DEST}" "${DEST}"
+    git -C "${DEST}" remote set-url origin "https://github.com/${REPO}.git"
+  fi
   if [[ -d "${DEST}/.git" ]]; then
     log "Updating ${DEST}"
     git -C "${DEST}" pull --ff-only --quiet

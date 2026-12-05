@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the WhatsApp Relay host (always-on launchd agent) and the menu bar
+# Install the WhatsApp Relay UI host (always-on launchd agent) and the menu bar
 # admin app, and point Codex's whatsapp-relay plugin at this checkout.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ Usage: bash scripts/install-macos.sh [--no-codex] [--no-migrate] [--help]
      The originals are left in place.
   2. Installs a LaunchAgent that runs relay-host.mjs at login and restarts it
      if it ever exits (KeepAlive).
-  3. Builds "WhatsApp Relay.app" into ~/Applications and starts it.
+  3. Builds "WhatsApp Relay UI.app" into ~/Applications and starts it.
   4. Points Codex's whatsapp-relay plugin at this checkout (backups: *.bak-<ts>).
      Restart Codex afterwards.
 
@@ -25,11 +25,13 @@ readonly REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly PLUGIN_DIR="${REPO_ROOT}/plugins/whatsapp-relay"
 # Outside the checkout and outside ~/Desktop and ~/Documents: macOS asks for folder
 # access there, and asks again after every rebuild of an ad-hoc signed app.
-readonly DATA_DIR="${WA_RELAY_DATA_DIR:-${HOME}/Library/Application Support/WhatsAppRelay}"
+readonly DATA_DIR="${WA_RELAY_DATA_DIR:-${HOME}/Library/Application Support/WhatsAppRelayUI}"
 readonly OLD_PLUGIN_DIR="${HOME}/.codex/plugins/whatsapp-relay/plugins/whatsapp-relay"
 readonly LABEL="com.andrewbaker.whatsapp-relay.host"
 readonly PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
-readonly APP_DIR="${HOME}/Applications/WhatsApp Relay.app"
+readonly APP_DIR="${HOME}/Applications/WhatsApp Relay UI.app"
+# The app's name before it became WhatsApp Relay UI; removed on update.
+readonly OLD_APP_DIR="${HOME}/Applications/WhatsApp Relay.app"
 readonly PORT="47321"
 readonly STAMP="$(date +%Y%m%d-%H%M%S)"
 
@@ -162,13 +164,14 @@ make_icon() {
 build_app() {
   log "Building menu bar app"
   (cd "${REPO_ROOT}/macos" && swift build -c release >/dev/null)
-  local binary="${REPO_ROOT}/macos/.build/release/WhatsAppRelayBar"
+  local binary="${REPO_ROOT}/macos/.build/release/WhatsAppRelayUI"
   [[ -x "${binary}" ]] || die "Swift build produced no binary at ${binary}"
 
+  pkill -x WhatsAppRelayUI 2>/dev/null || true
   pkill -x WhatsAppRelayBar 2>/dev/null || true
-  rm -rf "${APP_DIR}"
+  rm -rf "${APP_DIR}" "${OLD_APP_DIR}"
   mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
-  cp "${binary}" "${APP_DIR}/Contents/MacOS/WhatsAppRelayBar"
+  cp "${binary}" "${APP_DIR}/Contents/MacOS/WhatsAppRelayUI"
   make_icon "${APP_DIR}/Contents/Resources/AppIcon.icns"
 
   local version commit
@@ -179,10 +182,10 @@ build_app() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>WhatsApp Relay</string>
-  <key>CFBundleDisplayName</key><string>WhatsApp Relay</string>
+  <key>CFBundleName</key><string>WhatsApp Relay UI</string>
+  <key>CFBundleDisplayName</key><string>WhatsApp Relay UI</string>
   <key>CFBundleIdentifier</key><string>com.andrewbaker.whatsapp-relay.bar</string>
-  <key>CFBundleExecutable</key><string>WhatsAppRelayBar</string>
+  <key>CFBundleExecutable</key><string>WhatsAppRelayUI</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -231,19 +234,54 @@ repoint_codex() {
     [[ -f "${cached}" ]] && write_mcp_json "${node}" "${cached}"
   done
 
+  register_codex_plugin "${node}"
+}
+
+# Codex finds the plugin through a local "personal" marketplace rooted at $HOME
+# (~/.agents/plugins/marketplace.json), enabled in ~/.codex/config.toml. On a new Mac
+# neither exists yet: create or update both, so Codex lists the plugin after a restart.
+register_codex_plugin() {
+  local node="$1"
   local marketplace="${HOME}/.agents/plugins/marketplace.json"
-  if [[ -f "${marketplace}" ]]; then
-    cp -p "${marketplace}" "${marketplace}.bak-${STAMP}"
-    local rel="./${PLUGIN_DIR#"${HOME}/"}"
-    "${node}" -e '
-      const fs = require("fs");
-      const [file, rel] = process.argv.slice(1);
-      const data = JSON.parse(fs.readFileSync(file, "utf8"));
-      for (const plugin of data.plugins ?? []) {
-        if (plugin.name === "whatsapp-relay") plugin.source.path = rel;
-      }
-      fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
-    ' "${marketplace}" "${rel}"
+  local config="${HOME}/.codex/config.toml"
+  local rel="./${PLUGIN_DIR#"${HOME}/"}"
+
+  mkdir -p "$(dirname "${marketplace}")"
+  [[ -f "${marketplace}" ]] && cp -p "${marketplace}" "${marketplace}.bak-${STAMP}"
+  "${node}" -e '
+    const fs = require("fs");
+    const [file, rel] = process.argv.slice(1);
+    const data = fs.existsSync(file)
+      ? JSON.parse(fs.readFileSync(file, "utf8"))
+      : { name: "personal", interface: { displayName: "Personal" }, plugins: [] };
+    data.plugins ??= [];
+    let plugin = data.plugins.find((p) => p.name === "whatsapp-relay");
+    if (!plugin) {
+      plugin = {
+        name: "whatsapp-relay",
+        source: { source: "local", path: rel },
+        policy: { installation: "AVAILABLE", authentication: "ON_USE" },
+        category: "Productivity",
+      };
+      data.plugins.push(plugin);
+    }
+    plugin.source = { ...(plugin.source ?? {}), source: "local", path: rel };
+    fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+  ' "${marketplace}" "${rel}"
+
+  local market_name
+  market_name="$("${node}" -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).name || "personal"' "${marketplace}")"
+
+  mkdir -p "$(dirname "${config}")"
+  [[ -f "${config}" ]] && cp -p "${config}" "${config}.bak-${STAMP}"
+  touch "${config}"
+  if ! grep -Fq "[marketplaces.${market_name}]" "${config}"; then
+    log "Registering the ${market_name} plugin marketplace with Codex"
+    printf '\n[marketplaces.%s]\nsource_type = "local"\nsource = "%s"\n' "${market_name}" "${HOME}" >> "${config}"
+  fi
+  if ! grep -Fq "[plugins.\"whatsapp-relay@${market_name}\"]" "${config}"; then
+    log "Enabling the whatsapp-relay plugin in Codex"
+    printf '\n[plugins."whatsapp-relay@%s"]\nenabled = true\n' "${market_name}" >> "${config}"
   fi
 }
 

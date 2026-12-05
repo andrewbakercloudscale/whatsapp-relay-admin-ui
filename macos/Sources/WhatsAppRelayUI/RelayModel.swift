@@ -25,6 +25,7 @@ final class RelayModel: ObservableObject {
     private var notifiedForThisOutage = false
     private let launchedAt = Date()
     private var loginCheckDone = false
+    private var autoLinkDone = false
 
     /// Broken this long before we notify, so a routine reconnect stays quiet.
     private let outageGrace: TimeInterval = 90
@@ -120,15 +121,6 @@ final class RelayModel: ObservableObject {
         }
     }
 
-    var menuBarSymbol: String {
-        switch health {
-        case .healthy: return "checkmark.message.fill"
-        case .working: return "ellipsis.message.fill"
-        case .broken: return "exclamationmark.bubble.fill"
-        case .unknown: return "message"
-        }
-    }
-
     func start() {
         requestNotificationPermission()
         Task { await refresh() }
@@ -152,6 +144,16 @@ final class RelayModel: ObservableObject {
 
     private func evaluateAlerts() {
         let now = Date()
+
+        // Never linked (a new install, or after Disconnect): open the window and ask for a
+        // QR code straight away, rather than waiting for the login check.
+        if !autoLinkDone, serviceError == nil, let status, !status.hasCreds, status.status == "not_linked" {
+            autoLinkDone = true
+            loginCheckDone = true
+            onNeedsAttention?()
+            Task { await connect() }
+            return
+        }
 
         // "Popup when I log in": one check, once the host has had time to connect.
         if !loginCheckDone && now.timeIntervalSince(launchedAt) > loginGrace {

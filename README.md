@@ -1,4 +1,4 @@
-# WhatsApp Relay — always-on host + menu bar admin
+# WhatsApp Relay UI — always-on host + menu bar admin
 
 Keeps OpenAI Codex connected to your WhatsApp. One always-on background service owns the
 WhatsApp session, and a menu bar app shows whether it is up (green / orange / red), the
@@ -11,20 +11,21 @@ Fork of [abuiles/codex-whatsapp-relay](https://github.com/abuiles/codex-whatsapp
 ## Install or update: one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-admin-ui/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-ui/main/get.sh | bash
 ```
 
 Then **restart Codex**. Run the same line again to update.
 
 - Needs macOS 14+, git, Node.js 20+ (`brew install node@20`) and the Xcode command line
   tools (`xcode-select --install`).
-- It downloads to `~/.local/share/whatsapp-relay-admin-ui`, installs the service (starts at
-  login, restarted if it ever exits), builds `~/Applications/WhatsApp Relay.app`, and points
-  Codex's `whatsapp-relay` plugin at it. An existing WhatsApp session (from the original
+- It downloads to `~/.local/share/whatsapp-relay-ui`, installs the service (starts at
+  login, restarted if it ever exits), builds `~/Applications/WhatsApp Relay UI.app`, and
+  registers Codex's `whatsapp-relay` plugin (adding it to Codex on a new Mac). An existing WhatsApp session (from the original
   plugin or an earlier install) is copied over, so there is no new QR scan.
 - Options: `... | bash -s -- --no-codex` (leave Codex alone), `--no-migrate`.
-- Not linked yet? Click the menu bar icon → **Connect with QR** and scan it from
-  WhatsApp → Settings → Linked Devices.
+- New Mac, or not linked yet? The app opens its window with a QR code as soon as it starts:
+  scan it from WhatsApp → Settings → Linked Devices → Link a Device. (Or menu bar icon →
+  **Connect with QR**.)
 - **About → Share with a friend** sends this install line by Messages, WhatsApp, Mail or
   AirDrop.
 
@@ -35,7 +36,7 @@ To remove:
 ```bash
 launchctl bootout gui/$(id -u)/com.andrewbaker.whatsapp-relay.host
 rm ~/Library/LaunchAgents/com.andrewbaker.whatsapp-relay.host.plist
-rm -rf ~/Applications/WhatsApp\ Relay.app ~/.local/share/whatsapp-relay-admin-ui
+rm -rf ~/Applications/WhatsApp\ Relay\ UI.app ~/.local/share/whatsapp-relay-ui
 ```
 
 ## Why it kept breaking
@@ -55,15 +56,17 @@ and overwrote the others' copies.
 | `mcp-server.mjs` | When the host is alive: sends via the outbox, re-reads `store.json` when it changes, gets QR and status from the host. Without a host it behaves as upstream. |
 | `runtime.mjs` | Raw QR exposed, `stop()` / `logout()` / `archiveAuth()`, never two sockets in one process, stale-socket events ignored. |
 | Baileys 7.0.2 | Upgraded from 7.0.0-rc14, which stopped receiving new messages around 2 Dec 2026 and dropped with `code_500` hourly. 7.0.2 also fixes three security advisories and stops libsignal logging session keys. |
-| `macos/` | `WhatsApp Relay.app`: menu bar status icon, status/QR window, Connect / Reconnect / Disconnect / Restart service / Open log, notifications, login popup when not healthy. |
+| `macos/` | `WhatsApp Relay UI.app`: menu bar "WA" icon in the status colour, status/QR window, Connect / Reconnect / Disconnect / Restart service / Open log, notifications, login popup when not healthy. |
 
 ## Where things are
 
-The installer points `~/.agents/plugins/marketplace.json` and the cached plugin's
-`.mcp.json` at the checkout (backups `*.bak-<timestamp>`).
+The installer points `~/.agents/plugins/marketplace.json`, `~/.codex/config.toml` and the
+cached plugin's `.mcp.json` at the checkout (backups `*.bak-<timestamp>`).
+
+- Session and cache: `~/Library/Application Support/WhatsAppRelayUI`
 
 - LaunchAgent: `~/Library/LaunchAgents/com.andrewbaker.whatsapp-relay.host.plist`
-- Logs: `plugins/whatsapp-relay/data/relay-host.log`
+- Logs: `~/Library/Application Support/WhatsAppRelayUI/relay-host.log`
 - CLI: `npm run whatsapp:status`
 
 ## Limits

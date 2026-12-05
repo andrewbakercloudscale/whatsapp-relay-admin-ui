@@ -15,7 +15,7 @@ const installedDataDir = path.join(
   process.env.HOME ?? "",
   "Library",
   "Application Support",
-  "WhatsAppRelay"
+  "WhatsAppRelayUI"
 );
 export const dataDir = process.env.WHATSAPP_RELAY_DATA_DIR
   ? path.resolve(process.env.WHATSAPP_RELAY_DATA_DIR)

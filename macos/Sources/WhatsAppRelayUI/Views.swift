@@ -46,7 +46,7 @@ struct HeaderView: View {
         HStack(spacing: 12) {
             SymbolTile(symbol: "message.fill", color: Theme.brand, size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text("WhatsApp Relay").font(.title3.weight(.bold))
+                Text("WhatsApp Relay UI").font(.title3.weight(.bold))
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
@@ -236,7 +236,7 @@ struct FooterView: View {
             Button { ShareApp.show() } label: { Image(systemName: "square.and.arrow.up") }
                 .buttonStyle(PillButton(color: Theme.blue)).help("Share with a friend")
             Button { AboutWindow.show() } label: { Image(systemName: "info.circle") }
-                .buttonStyle(PillButton(color: Theme.purple)).help("About WhatsApp Relay")
+                .buttonStyle(PillButton(color: Theme.purple)).help("About WhatsApp Relay UI")
             if let showWindow {
                 Button { showWindow() } label: { Image(systemName: "macwindow") }
                     .buttonStyle(PillButton(color: Theme.slate)).help("Open in a window")

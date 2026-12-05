@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "WhatsAppRelayBar",
+    name: "WhatsAppRelayUI",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "WhatsAppRelayBar",
-            path: "Sources/WhatsAppRelayBar"
+            name: "WhatsAppRelayUI",
+            path: "Sources/WhatsAppRelayUI"
         )
     ]
 )

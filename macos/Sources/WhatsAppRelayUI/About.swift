@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum Project {
-    static let repo = "andrewbakercloudscale/whatsapp-relay-admin-ui"
+    static let repo = "andrewbakercloudscale/whatsapp-relay-ui"
     static let repoPage = URL(string: "https://github.com/\(repo)")!
     static let issues = URL(string: "https://github.com/\(repo)/issues")!
     static let licence = URL(string: "https://github.com/\(repo)/blob/main/LICENSE")!
@@ -18,11 +18,11 @@ enum Project {
 /// Mail, WhatsApp, AirDrop, Notes and anything else that takes text).
 @MainActor
 enum ShareApp {
-    static let subject = "WhatsApp Relay: keep Codex connected to your WhatsApp"
+    static let subject = "WhatsApp Relay UI: keep Codex connected to your WhatsApp"
 
     static var message: String {
         """
-        I've been using WhatsApp Relay, a free Mac menu bar app that keeps OpenAI Codex connected to WhatsApp: always on, with a green/red status icon, a QR screen to link, and an alert when it drops.
+        I've been using WhatsApp Relay UI, a free Mac menu bar app that keeps OpenAI Codex connected to WhatsApp: always on, with a green/red status icon, a QR screen to link, and an alert when it drops.
 
         To install it (macOS 14 or later, with Node 20 and Xcode command line tools):
         1. Open Terminal: press Cmd+Space, type Terminal, press Return.
@@ -96,7 +96,7 @@ struct AboutView: View {
         HStack(spacing: 16) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 84, height: 84)
             VStack(alignment: .leading, spacing: 4) {
-                Text("WhatsApp Relay").font(.largeTitle.weight(.bold))
+                Text("WhatsApp Relay UI").font(.largeTitle.weight(.bold))
                 Text("Version \(AppInfo.version) (\(AppInfo.commit))").font(.title3.weight(.medium)).monospacedDigit()
                     .foregroundStyle(Theme.brand)
                 Text("Keeps OpenAI Codex connected to your WhatsApp: one always-on service, a status icon in the menu bar, a QR screen to link, and an alert when it drops.")
@@ -126,7 +126,7 @@ struct AboutView: View {
                 Text("Andrew Baker").font(.title3.weight(.semibold))
                 Text("Group Chief Information Officer at Capitec Bank, and the person behind CloudScale Consulting. He writes about technology, leadership and the tools he builds at andrewbaker.ninja.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("WhatsApp Relay started when Codex's WhatsApp link went quiet for nine days and nothing said so.")
+                Text("WhatsApp Relay UI started when Codex's WhatsApp link went quiet for nine days and nothing said so.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 6) {
@@ -195,7 +195,7 @@ struct AboutView: View {
     }
 
     private var detailText: String {
-        (["WhatsApp Relay"] + rows.map { "\($0.0): \($0.1)" } + ["Source: \(Project.repoPage.absoluteString)"]).joined(separator: "\n")
+        (["WhatsApp Relay UI"] + rows.map { "\($0.0): \($0.1)" } + ["Source: \(Project.repoPage.absoluteString)"]).joined(separator: "\n")
     }
 
     private func linkRow(_ title: String, _ detail: String, _ symbol: String, _ color: Color, _ url: URL) -> some View {
@@ -226,7 +226,7 @@ enum AboutWindow {
     static func show() {
         if window == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: AboutView()))
-            w.title = "About WhatsApp Relay"
+            w.title = "About WhatsApp Relay UI"
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.isReleasedWhenClosed = false
             w.setContentSize(NSSize(width: 540, height: 720))

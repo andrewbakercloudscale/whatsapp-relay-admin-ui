@@ -154,15 +154,33 @@ struct PillButton: ButtonStyle {
     }
 }
 
-/// Menu bar image in the health colour. MenuBarExtra draws SwiftUI labels as templates
-/// (monochrome), so the coloured version has to be a non-template NSImage.
+/// Menu bar image: a speech bubble reading "WA", in the health colour (green, orange, red),
+/// so it reads as the WhatsApp relay at a glance. MenuBarExtra draws SwiftUI labels as
+/// templates (monochrome), so the coloured version has to be a non-template NSImage.
 enum MenuBarIcon {
-    static func image(symbol: String, health: Health) -> NSImage {
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
-            .applying(.init(paletteColors: [health.nsColor]))
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "WhatsApp Relay")?
-            .withSymbolConfiguration(config) ?? NSImage()
+    static func image(health: Health) -> NSImage {
+        let color = health.nsColor
+        let size = NSSize(width: 24, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let config = NSImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+                .applying(.init(paletteColors: [color]))
+            guard let bubble = NSImage(systemSymbolName: "bubble.left.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) else { return false }
+            let frame = NSRect(x: (size.width - bubble.size.width) / 2, y: (size.height - bubble.size.height) / 2,
+                               width: bubble.size.width, height: bubble.size.height)
+            bubble.draw(in: frame)
+            let text = NSAttributedString(string: "WA", attributes: [
+                .font: NSFont.systemFont(ofSize: 8.5, weight: .heavy),
+                .foregroundColor: NSColor.white,
+                .kern: -0.2,
+            ])
+            let textSize = text.size()
+            // The bubble's body sits above its tail, so centre the letters a little high.
+            text.draw(at: NSPoint(x: frame.midX - textSize.width / 2, y: frame.minY + frame.height * 0.56 - textSize.height / 2))
+            return true
+        }
         image.isTemplate = false
+        image.accessibilityDescription = "WhatsApp Relay UI"
         return image
     }
 }
