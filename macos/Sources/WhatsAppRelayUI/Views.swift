@@ -123,7 +123,7 @@ struct AccountCard: View {
                 }
             }
 
-            if let user = account.user {
+            if let user = account.user, model.isMultiAccount {
                 Text(account.userName.map { "\($0) · \(RelayModel.prettyUser(user))" } ?? RelayModel.prettyUser(user))
                     .font(.callout.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -195,7 +195,11 @@ struct AccountCard: View {
     }
 
     @ViewBuilder private var primaryButton: some View {
-        if RelayModel.needsLink(account) {
+        if account.qr != nil {
+            // The QR is already on screen (window) or one click away (menu).
+            Button { model.linkingAccountId = account.id; showQR() } label: { Label("Show QR code", systemImage: "qrcode") }
+                .buttonStyle(FilledButton(color: Theme.brand))
+        } else if RelayModel.needsLink(account) {
             Button {
                 model.linkingAccountId = account.id
                 showQR()

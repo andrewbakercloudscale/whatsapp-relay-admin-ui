@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--show-about") {
             AboutWindow.show()
         }
+        if CommandLine.arguments.contains("--show-menu-window") {
+            showMenuWindow()
+        }
+        if DemoData.scene != nil { return }
 
         // First run: register as a login item so the login popup works.
         // Keyed by path: a renamed or moved app is a new login item.
@@ -55,6 +59,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// The menu bar dropdown in a plain window, for screenshots.
+    private var menuWindow: NSWindow?
+    func showMenuWindow() {
+        let hosting = NSHostingController(rootView: MenuContent(model: model, openWindow: {}))
+        let newWindow = NSWindow(contentViewController: hosting)
+        newWindow.title = "WhatsApp Relay UI menu"
+        newWindow.isReleasedWhenClosed = false
+        newWindow.center()
+        menuWindow = newWindow
+        NSApp.activate(ignoringOtherApps: true)
+        newWindow.makeKeyAndOrderFront(nil)
+    }
+
     /// AppKit-managed so it can open without the menu being clicked (login popup).
     func showWindow() {
         if window == nil {
@@ -63,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             newWindow.title = "WhatsApp Relay UI"
             newWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             newWindow.isReleasedWhenClosed = false
+            let available = (NSScreen.main?.visibleFrame.height ?? 900) - 80
+            newWindow.setContentSize(NSSize(width: 480, height: min(900, available)))
             newWindow.center()
             window = newWindow
         }

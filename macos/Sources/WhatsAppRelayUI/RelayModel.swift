@@ -172,6 +172,13 @@ final class RelayModel: ObservableObject {
     }
 
     func start() {
+        if let scene = DemoData.scene {
+            status = DemoData.status(for: scene)
+            if scene == "qr" { linkingAccountId = "shop" }
+            if scene == "setup" { linkingAccountId = "main" }
+            if scene == "add" { addingAccount = true; newAccountName = "Shop" }
+            return
+        }
         requestNotificationPermission()
         Task { await refresh() }
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in

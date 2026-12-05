@@ -18,11 +18,11 @@ enum Project {
 /// Mail, WhatsApp, AirDrop, Notes and anything else that takes text).
 @MainActor
 enum ShareApp {
-    static let subject = "WhatsApp Relay UI: keep Codex connected to your WhatsApp"
+    static let subject = "WhatsApp Relay UI: keep Codex and Claude connected to your WhatsApp"
 
     static var message: String {
         """
-        I've been using WhatsApp Relay UI, a free Mac menu bar app that keeps OpenAI Codex connected to WhatsApp: always on, with a green/red status icon, a QR screen to link, and an alert when it drops.
+        I've been using WhatsApp Relay UI, a free Mac menu bar app that keeps OpenAI Codex and Anthropic Claude connected to WhatsApp: always on, one or several numbers, a green/red status icon, a QR screen to link, and an alert when it drops.
 
         To install it (macOS 14 or later, with Node 20 and Xcode command line tools):
         1. Open Terminal: press Cmd+Space, type Terminal, press Return.
@@ -30,7 +30,7 @@ enum ShareApp {
 
         \(Project.installCommand)
 
-        Run the same line again any time to update. Then restart Codex.
+        Run the same line again any time to update. Then restart Codex or Claude.
 
         More, and the source code: \(Project.repoPage.absoluteString)
         """
@@ -99,7 +99,7 @@ struct AboutView: View {
                 Text("WhatsApp Relay UI").font(.largeTitle.weight(.bold))
                 Text("Version \(AppInfo.version) (\(AppInfo.commit))").font(.title3.weight(.medium)).monospacedDigit()
                     .foregroundStyle(Theme.brand)
-                Text("Keeps OpenAI Codex connected to your WhatsApp: one always-on service, a status icon in the menu bar, a QR screen to link, and an alert when it drops.")
+                Text("Keeps OpenAI Codex and Anthropic Claude connected to your WhatsApp, on one number or several: one always-on service, a status icon in the menu bar, a QR screen to link, and an alert when it drops.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button { ShareApp.show() } label: { Label("Share with a friend", systemImage: "square.and.arrow.up") }
