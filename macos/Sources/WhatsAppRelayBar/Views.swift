@@ -2,15 +2,9 @@ import AppKit
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-extension Health {
-    var color: Color {
-        switch self {
-        case .healthy: return .green
-        case .working: return .orange
-        case .broken: return .red
-        case .unknown: return .secondary
-        }
-    }
+enum AppInfo {
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
+    static var commit: String { Bundle.main.object(forInfoDictionaryKey: "WARelayCommit") as? String ?? "local" }
 }
 
 /// The QR WhatsApp hands out, rendered natively so it scans cleanly.
@@ -27,7 +21,7 @@ struct QRCodeView: View {
                 .background(Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         } else {
-            Text("Could not render QR code").foregroundStyle(.red)
+            Text("Could not render QR code").foregroundStyle(Theme.red)
         }
     }
 
@@ -43,160 +37,217 @@ struct QRCodeView: View {
     }
 }
 
-struct StatusHeader: View {
+// MARK: Header
+
+struct HeaderView: View {
     @ObservedObject var model: RelayModel
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle().fill(model.health.color).frame(width: 12, height: 12)
+        HStack(spacing: 12) {
+            SymbolTile(symbol: "message.fill", color: Theme.brand, size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.headline).font(.headline)
-                if let user = model.status?.user, model.status?.status == "connected" {
-                    Text("\(model.status?.userName ?? "Linked") · \(RelayModel.prettyUser(user))")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
+                Text("WhatsApp Relay").font(.title3.weight(.bold))
+                Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 8)
+            Pill(text: model.shortStatus, color: model.health.color, large: true)
         }
+    }
+
+    private var subtitle: String {
+        var parts = ["v\(AppInfo.version)"]
+        if let user = model.status?.user {
+            parts.append(model.status?.userName.map { "\($0) · \(RelayModel.prettyUser(user))" } ?? RelayModel.prettyUser(user))
+        }
+        return parts.joined(separator: "  ·  ")
     }
 }
 
-struct DetailRows: View {
+// MARK: Cards
+
+struct ConnectionCard: View {
     @ObservedObject var model: RelayModel
+    var showQR: () -> Void
+    @State private var confirmDisconnect = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let since = RelayModel.relativeTime(model.status?.connectedAt) {
-                row("Connected", since)
+        Card(title: "Connection", symbol: "antenna.radiowaves.left.and.right", tint: model.health.color,
+             trailing: model.busy ? AnyView(ProgressView().controlSize(.small)) : nil) {
+            Text(model.headline).font(.body.weight(.semibold)).foregroundStyle(model.health.color)
+
+            HStack(spacing: 6) {
+                if let since = RelayModel.relativeTime(model.status?.connectedAt), model.status?.status == "connected" {
+                    Pill(text: "Up \(since.replacingOccurrences(of: " ago", with: ""))", symbol: "clock", color: Theme.green)
+                }
+                if let chats = model.status?.recentChatCount {
+                    Pill(text: "\(chats) chats", symbol: "bubble.left.and.bubble.right", color: Theme.blue)
+                }
+                if let drops = model.dropsToday, drops > 0 {
+                    Pill(text: "\(drops) drop\(drops == 1 ? "" : "s") recently", symbol: "arrow.triangle.2.circlepath", color: Theme.amber)
+                }
             }
+
             if let drop = model.status?.lastDisconnect, let label = drop.label, model.status?.status != "connected" {
-                row("Last drop", "\(label) \(RelayModel.relativeTime(drop.at) ?? "")")
+                Text("Last drop: \(RelayModel.describeDisconnect(label)) \(RelayModel.relativeTime(drop.at) ?? "")")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             if let blocked = model.status?.blockedBy {
-                row("Held by", blocked)
-            }
-            if let chats = model.status?.recentChatCount {
-                row("Cached chats", "\(chats)")
+                Text("The session is held by \(blocked).").font(.callout).foregroundStyle(Theme.red)
             }
             if let error = model.serviceError {
-                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(error).font(.callout).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
             }
             if let message = model.actionMessage {
-                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .font(.caption)
-    }
 
-    private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
-            Text(value).textSelection(.enabled)
-        }
-    }
-}
-
-struct ActionButtons: View {
-    @ObservedObject var model: RelayModel
-    @State private var confirmDisconnect = false
-    var showQR: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                if model.serviceError != nil {
-                    Button("Start service") { Task { await model.restartService() } }
-                        .buttonStyle(.borderedProminent)
-                } else if model.status?.hasCreds == false || model.status?.status == "not_linked" || model.status?.status == "awaiting_qr_scan" {
-                    Button("Connect (QR)…") {
-                        showQR()
-                        Task { await model.connect() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                } else {
-                    Button("Reconnect") { Task { await model.reconnect() } }
-                }
-
+            HStack(spacing: 8) {
+                primaryButton
                 if model.status?.hasCreds == true {
-                    Button("Disconnect…", role: .destructive) { confirmDisconnect = true }
+                    Button { confirmDisconnect = true } label: { Label("Disconnect", systemImage: "link.badge.plus") }
+                        .buttonStyle(PillButton(color: Theme.red))
+                        .help("Unlink this Mac from your WhatsApp account")
                 }
+                Spacer()
+                Button { Task { await model.restartService() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(PillButton(color: Theme.slate))
+                    .help("Restart the background service")
+                Button { model.openLog() } label: { Image(systemName: "doc.text.magnifyingglass") }
+                    .buttonStyle(PillButton(color: Theme.slate))
+                    .help("Open the service log")
             }
-            .disabled(model.busy)
-
-            HStack {
-                Button("Restart service") { Task { await model.restartService() } }
-                Button("Open log") { model.openLog() }
-            }
-            .controlSize(.small)
             .disabled(model.busy)
         }
-        .confirmationDialog(
-            "Unlink this Mac from WhatsApp?",
-            isPresented: $confirmDisconnect
-        ) {
+        .confirmationDialog("Unlink this Mac from WhatsApp?", isPresented: $confirmDisconnect) {
             Button("Unlink", role: .destructive) { Task { await model.disconnect() } }
         } message: {
             Text("Codex loses WhatsApp access until you scan a new QR code. The old session files are kept aside, not deleted.")
         }
     }
+
+    @ViewBuilder private var primaryButton: some View {
+        if model.serviceError != nil {
+            Button { Task { await model.restartService() } } label: { Label("Start service", systemImage: "play.fill") }
+                .buttonStyle(FilledButton(color: Theme.brand))
+        } else if model.needsLink {
+            Button {
+                showQR()
+                Task { await model.connect() }
+            } label: { Label("Connect with QR", systemImage: "qrcode") }
+                .buttonStyle(FilledButton(color: Theme.brand))
+        } else {
+            Button { Task { await model.reconnect() } } label: { Label("Reconnect", systemImage: "bolt.horizontal.fill") }
+                .buttonStyle(FilledButton(color: Theme.blue))
+                .help("Drop the WhatsApp connection and open a fresh one")
+        }
+    }
 }
 
 /// Last incoming message: proof that traffic is actually flowing.
-struct LastMessageView: View {
+struct LastMessageCard: View {
     let message: LastMessage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Last message in").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if let message {
-                    Text([RelayModel.clockTime(message.at), RelayModel.relativeTime(message.at)].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
+        Card(title: "Last message in", symbol: "bubble.left.fill", tint: Theme.teal,
+             trailing: message.flatMap { m in RelayModel.clockTime(m.at).map { AnyView(Pill(text: $0, symbol: "clock", color: Theme.teal)) } }) {
             if let message {
-                Text(message.isGroup ? "\(message.from) in \(message.chatName)" : message.from)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(message.from).font(.body.weight(.semibold)).lineLimit(1)
+                    if message.isGroup {
+                        Text("in \(message.chatName)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if let ago = RelayModel.relativeTime(message.at) {
+                        Text(ago).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text(message.preview)
                     .font(.callout)
-                    .foregroundStyle(.primary.opacity(0.85))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 if !message.live {
-                    Text("From the cache. Nothing new has arrived since the service started.")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    Label("From the cache: nothing new since the service started.", systemImage: "info.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
                 Text("No incoming messages yet").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
-struct EventList: View {
-    let events: [HostEvent]
+struct LinkCard: View {
+    @ObservedObject var model: RelayModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(events.suffix(8).reversed(), id: \.self) { event in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(RelayModel.relativeTime(event.at) ?? event.at)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 95, alignment: .leading)
-                    Text(event.kind + (event.detail.map { " — \($0)" } ?? ""))
-                        .lineLimit(2)
+        Card(title: "Link this Mac", symbol: "qrcode.viewfinder", tint: Theme.brand) {
+            if let qr = model.status?.qr {
+                VStack(spacing: 8) {
+                    QRCodeView(payload: qr).frame(width: 260, height: 260)
+                    Text("WhatsApp → Settings → Linked Devices → Link a Device").font(.callout.weight(.semibold))
+                    if let expires = RelayModel.relativeTime(model.status?.qrExpiresAt) {
+                        Text("The linking window closes \(expires).").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                .font(.system(size: 10, design: .monospaced))
+                .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for WhatsApp to issue a QR code…").font(.callout)
+                }
             }
         }
     }
 }
+
+struct EventsCard: View {
+    let events: [HostEvent]
+    var limit = 6
+
+    var body: some View {
+        Card(title: "Recent events", symbol: "list.bullet.rectangle.fill", tint: Theme.orange) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(events.suffix(limit).reversed(), id: \.self) { event in
+                    let info = RelayModel.describeEvent(event)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: info.symbol).font(.caption.weight(.bold)).foregroundStyle(info.color).frame(width: 14)
+                        Text(info.text).font(.callout).lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text(RelayModel.relativeTime(event.at) ?? "").font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: Footer
+
+struct FooterView: View {
+    @ObservedObject var model: RelayModel
+    var showWindow: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
+                .toggleStyle(.checkbox).font(.callout)
+            Spacer()
+            Button { ShareApp.show() } label: { Image(systemName: "square.and.arrow.up") }
+                .buttonStyle(PillButton(color: Theme.blue)).help("Share with a friend")
+            Button { AboutWindow.show() } label: { Image(systemName: "info.circle") }
+                .buttonStyle(PillButton(color: Theme.purple)).help("About WhatsApp Relay")
+            if let showWindow {
+                Button { showWindow() } label: { Image(systemName: "macwindow") }
+                    .buttonStyle(PillButton(color: Theme.slate)).help("Open in a window")
+            }
+            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                .buttonStyle(PillButton(color: Theme.slate)).help("Quit the menu bar app (the service keeps running)")
+        }
+    }
+}
+
+// MARK: Screens
 
 /// Dropdown from the menu bar icon.
 struct MenuContent: View {
@@ -205,30 +256,18 @@ struct MenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            StatusHeader(model: model)
-            DetailRows(model: model)
+            HeaderView(model: model)
+            ConnectionCard(model: model, showQR: openWindow)
             if model.serviceError == nil {
-                LastMessageView(message: model.status?.lastMessage)
+                LastMessageCard(message: model.status?.lastMessage)
             }
-            Divider()
-            ActionButtons(model: model, showQR: openWindow)
-            Divider()
             if let events = model.status?.events, !events.isEmpty {
-                Text("Recent events").font(.caption).foregroundStyle(.secondary)
-                EventList(events: events)
-                Divider()
+                EventsCard(events: events, limit: 4)
             }
-            HStack {
-                Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                Spacer()
-                Button("Window") { openWindow() }.controlSize(.small)
-                Button("Quit") { NSApp.terminate(nil) }.controlSize(.small)
-            }
+            FooterView(model: model, showWindow: openWindow)
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 400)
     }
 }
 
@@ -237,39 +276,24 @@ struct MainWindowView: View {
     @ObservedObject var model: RelayModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            StatusHeader(model: model)
-
-            if let qr = model.status?.qr {
-                VStack(spacing: 8) {
-                    QRCodeView(payload: qr).frame(width: 280, height: 280)
-                    Text("WhatsApp → Settings → Linked Devices → Link a Device")
-                        .font(.callout)
-                    if let expires = RelayModel.relativeTime(model.status?.qrExpiresAt) {
-                        Text("Linking window closes \(expires)").font(.caption).foregroundStyle(.secondary)
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HeaderView(model: model)
+                if model.status?.qr != nil || (model.linking && model.status?.status != "connected") {
+                    LinkCard(model: model)
                 }
-                .frame(maxWidth: .infinity)
-            } else if model.linking && model.status?.status != "connected" {
-                ProgressView("Waiting for WhatsApp to issue a QR code…")
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            } else if model.status?.status == "connected" {
-                Label("WhatsApp is linked and Codex can use it.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                ConnectionCard(model: model, showQR: {})
+                if model.serviceError == nil && model.status?.qr == nil {
+                    LastMessageCard(message: model.status?.lastMessage)
+                }
+                if let events = model.status?.events, !events.isEmpty {
+                    EventsCard(events: events, limit: 10)
+                }
+                FooterView(model: model)
             }
-
-            if model.serviceError == nil && model.status?.qr == nil {
-                LastMessageView(message: model.status?.lastMessage)
-            }
-            DetailRows(model: model)
-            ActionButtons(model: model, showQR: {})
-
-            if let events = model.status?.events, !events.isEmpty {
-                Divider()
-                EventList(events: events)
-            }
+            .padding(18)
         }
-        .padding(20)
-        .frame(width: 400)
+        .frame(width: 460)
+        .frame(minHeight: 420, idealHeight: 640)
     }
 }

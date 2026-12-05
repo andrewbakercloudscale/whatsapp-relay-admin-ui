@@ -23,7 +23,9 @@ USAGE
 
 readonly REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly PLUGIN_DIR="${REPO_ROOT}/plugins/whatsapp-relay"
-readonly DATA_DIR="${PLUGIN_DIR}/data"
+# Outside the checkout and outside ~/Desktop and ~/Documents: macOS asks for folder
+# access there, and asks again after every rebuild of an ad-hoc signed app.
+readonly DATA_DIR="${WA_RELAY_DATA_DIR:-${HOME}/Library/Application Support/WhatsAppRelay}"
 readonly OLD_PLUGIN_DIR="${HOME}/.codex/plugins/whatsapp-relay/plugins/whatsapp-relay"
 readonly LABEL="com.andrewbaker.whatsapp-relay.host"
 readonly PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
@@ -45,25 +47,53 @@ find_node() {
   return 1
 }
 
+# Where an earlier install keeps its live session: the running agent's data dir
+# (another checkout of this repo), else the original Codex plugin install.
+migration_source() {
+  local current=""
+  if [[ -f "${PLIST}" ]]; then
+    current="$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:WHATSAPP_RELAY_DATA_DIR" "${PLIST}" 2>/dev/null || true)"
+  fi
+  if [[ -n "${current}" && "${current}" != "${DATA_DIR}" && -f "${current}/auth/creds.json" ]]; then
+    printf '%s' "${current}"
+  elif [[ -f "${OLD_PLUGIN_DIR}/data/auth/creds.json" ]]; then
+    printf '%s' "${OLD_PLUGIN_DIR}/data"
+  fi
+}
+
 migrate_data() {
   mkdir -p "${DATA_DIR}"
   if [[ -f "${DATA_DIR}/auth/creds.json" ]]; then
     log "Data dir already has credentials; not migrating."
     return 0
   fi
-  if [[ ! -f "${OLD_PLUGIN_DIR}/data/auth/creds.json" ]]; then
-    log "No old install credentials found; you will link with a QR code."
+  local source
+  source="$(migration_source)"
+  if [[ -z "${source}" ]]; then
+    log "No earlier install found; you will link with a QR code."
     return 0
   fi
-  log "Copying auth + cache from ${OLD_PLUGIN_DIR}/data (originals kept)"
+  # Stop the running service first: two processes on one session fight, and its
+  # files must not change while they are copied.
+  launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
+  log "Copying auth + cache from ${source} (originals kept)"
   rm -rf "${DATA_DIR}/auth"
-  cp -Rp "${OLD_PLUGIN_DIR}/data/auth" "${DATA_DIR}/auth"
+  cp -Rp "${source}/auth" "${DATA_DIR}/auth"
   local file
-  for file in store.json controller-config.json controller-state.json; do
-    if [[ -f "${OLD_PLUGIN_DIR}/data/${file}" ]]; then
-      cp -p "${OLD_PLUGIN_DIR}/data/${file}" "${DATA_DIR}/${file}"
+  for file in store.json controller-config.json controller-state.json relay-host.token; do
+    if [[ -f "${source}/${file}" ]]; then
+      cp -p "${source}/${file}" "${DATA_DIR}/${file}"
     fi
   done
+
+  # A previous install of this repo: leave a link in its place, so MCP servers
+  # Codex already started with the old path still find the running service
+  # instead of opening a second WhatsApp connection.
+  if [[ "${source}" != "${OLD_PLUGIN_DIR}/data" ]]; then
+    mv "${source}" "${source}.moved-${STAMP}"
+    ln -s "${DATA_DIR}" "${source}"
+    log "Old data dir kept at ${source}.moved-${STAMP}; ${source} now links to ${DATA_DIR}"
+  fi
 }
 
 install_agent() {
@@ -112,6 +142,23 @@ PLIST_EOF
   launchctl bootstrap "gui/$(id -u)" "${PLIST}"
 }
 
+make_icon() {
+  local out="$1" work
+  work="$(mktemp -d "${TMPDIR:-/tmp}/wa-relay-icon.XXXXXX")"
+  if swift "${REPO_ROOT}/macos/scripts/make-icon.swift" "${work}/icon.png" 2>/dev/null; then
+    mkdir -p "${work}/AppIcon.iconset"
+    local size
+    for size in 16 32 128 256 512; do
+      sips -z "${size}" "${size}" "${work}/icon.png" --out "${work}/AppIcon.iconset/icon_${size}x${size}.png" >/dev/null
+      sips -z $((size * 2)) $((size * 2)) "${work}/icon.png" --out "${work}/AppIcon.iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "${work}/AppIcon.iconset" -o "${out}" || log "iconutil failed; app keeps the generic icon"
+  else
+    log "Icon render failed; app keeps the generic icon"
+  fi
+  rm -rf "${work}"
+}
+
 build_app() {
   log "Building menu bar app"
   (cd "${REPO_ROOT}/macos" && swift build -c release >/dev/null)
@@ -120,8 +167,13 @@ build_app() {
 
   pkill -x WhatsAppRelayBar 2>/dev/null || true
   rm -rf "${APP_DIR}"
-  mkdir -p "${APP_DIR}/Contents/MacOS"
+  mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
   cp "${binary}" "${APP_DIR}/Contents/MacOS/WhatsAppRelayBar"
+  make_icon "${APP_DIR}/Contents/Resources/AppIcon.icns"
+
+  local version commit
+  version="1.0.$(git -C "${REPO_ROOT}" rev-list --count HEAD 2>/dev/null || echo 0)"
+  commit="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo local)"
   cat > "${APP_DIR}/Contents/Info.plist" <<INFO_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -132,7 +184,9 @@ build_app() {
   <key>CFBundleIdentifier</key><string>com.andrewbaker.whatsapp-relay.bar</string>
   <key>CFBundleExecutable</key><string>WhatsAppRelayBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>WARelayCommit</key><string>${commit}</string>
   <key>CFBundleVersion</key><string>${STAMP}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>

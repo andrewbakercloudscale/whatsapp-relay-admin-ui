@@ -9,7 +9,7 @@ enum RelayConfig {
     }
 
     static var dataDir: URL {
-        URL(fileURLWithPath: string("WARelayDataDir", fallback: NSHomeDirectory() + "/Desktop/github/whatsapp-proxy/plugins/whatsapp-relay/data"))
+        URL(fileURLWithPath: string("WARelayDataDir", fallback: NSHomeDirectory() + "/Library/Application Support/WhatsAppRelay"))
     }
 
     static var launchdLabel: String { string("WARelayLaunchdLabel", fallback: "com.andrewbaker.whatsapp-relay.host") }

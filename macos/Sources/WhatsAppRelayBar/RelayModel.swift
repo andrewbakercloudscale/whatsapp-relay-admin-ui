@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 import ServiceManagement
 import UserNotifications
@@ -54,6 +55,68 @@ final class RelayModel: ObservableObject {
         case "blocked": return "Blocked by another relay process"
         case "disconnected": return "Disconnected (\(status.lastDisconnect?.label ?? "unknown"))"
         default: return status.status
+        }
+    }
+
+    var shortStatus: String {
+        if serviceError != nil { return "Service down" }
+        switch status?.status {
+        case "connected": return "Connected"
+        case "connecting": return "Connecting"
+        case "awaiting_qr_scan": return "Scan QR"
+        case "not_linked": return "Not linked"
+        case "blocked": return "Blocked"
+        case nil: return "Checking"
+        default: return "Disconnected"
+        }
+    }
+
+    var needsLink: Bool {
+        guard let status else { return false }
+        return !status.hasCreds || status.status == "not_linked" || status.status == "awaiting_qr_scan"
+    }
+
+    /// Disconnects in the events the host still remembers.
+    var dropsToday: Int? {
+        status?.events.filter { $0.kind == "status:disconnected" }.count
+    }
+
+    static func describeDisconnect(_ label: String) -> String {
+        switch label {
+        case "code_500": return "bad session (500)"
+        case "connection_closed": return "connection closed"
+        case "connection_lost": return "connection lost"
+        case "connection_replaced": return "replaced by another client"
+        case "restart_required": return "restart required"
+        case "timed_out": return "timed out"
+        case "logged_out": return "logged out from the phone"
+        default: return label.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    static func describeEvent(_ event: HostEvent) -> (text: String, symbol: String, color: Color) {
+        let detail = event.detail ?? ""
+        let drop = detail.hasPrefix("last_disconnect=")
+            ? describeDisconnect(String(detail.dropFirst("last_disconnect=".count))) : detail
+        switch event.kind {
+        case "status:connected": return ("Connected", "checkmark.circle.fill", Theme.green)
+        case "status:connecting": return ("Reconnecting" + (drop.isEmpty ? "" : " after \(drop)"), "arrow.triangle.2.circlepath", Theme.amber)
+        case "status:disconnected": return ("Dropped" + (drop.isEmpty ? "" : ": \(drop)"), "bolt.slash.fill", Theme.red)
+        case "status:awaiting_qr_scan": return ("Waiting for QR scan", "qrcode", Theme.blue)
+        case "status:not_linked": return ("Not linked", "link", Theme.red)
+        case "status:stopped": return ("Stopped", "stop.circle.fill", Theme.slate)
+        case "host_started": return ("Service started", "play.circle.fill", Theme.blue)
+        case "host_stopping": return ("Service stopping", "stop.circle.fill", Theme.slate)
+        case "reconnect_requested": return ("Reconnect requested", "hand.tap.fill", Theme.blue)
+        case "disconnect_requested", "unlinked": return ("Unlinked", "link", Theme.red)
+        case "linked": return ("Linked", "link.circle.fill", Theme.green)
+        case "link_started": return ("Linking started", "qrcode", Theme.blue)
+        case "link_expired": return ("QR expired", "clock.badge.xmark", Theme.amber)
+        case "logged_out_by_phone": return ("Removed from the phone", "iphone.slash", Theme.red)
+        case "reclaiming": return ("Taking the session back", "arrow.uturn.backward.circle.fill", Theme.amber)
+        case "blocked": return ("Blocked: \(detail)", "lock.fill", Theme.red)
+        case "sent": return ("Sent a message for Codex", "paperplane.fill", Theme.teal)
+        default: return (event.kind.replacingOccurrences(of: "_", with: " ") + (detail.isEmpty ? "" : " — \(detail)"), "circle.fill", Theme.slate)
         }
     }
 

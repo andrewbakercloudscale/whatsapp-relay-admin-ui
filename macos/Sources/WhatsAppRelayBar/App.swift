@@ -19,7 +19,7 @@ struct MenuBarLabel: View {
     @ObservedObject var model: RelayModel
 
     var body: some View {
-        Image(systemName: model.menuBarSymbol)
+        Image(nsImage: MenuBarIcon.image(symbol: model.menuBarSymbol, health: model.health))
             .accessibilityLabel("WhatsApp Relay: \(model.headline)")
     }
 }
@@ -35,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
         if CommandLine.arguments.contains("--show-window") {
             showWindow()
+        }
+        if CommandLine.arguments.contains("--show-about") {
+            AboutWindow.show()
         }
 
         // First run: register as a login item so the login popup works.
@@ -57,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let hosting = NSHostingController(rootView: MainWindowView(model: model))
             let newWindow = NSWindow(contentViewController: hosting)
             newWindow.title = "WhatsApp Relay"
-            newWindow.styleMask = [.titled, .closable, .miniaturizable]
+            newWindow.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             newWindow.isReleasedWhenClosed = false
             newWindow.center()
             window = newWindow

@@ -18,3 +18,4 @@ macos/.build/
 macos/dist/
 plugins/whatsapp-relay/data/relay-host*
 *.bak-*
+plugins/whatsapp-relay/data.moved-*/

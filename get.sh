@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Installs or updates WhatsApp Relay (always-on service + menu bar app) in one go:
+#
+#     curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-admin-ui/main/get.sh | bash
+#
+# Run the same line again to update. Options after `bash -s --` are passed on,
+# e.g. `... | bash -s -- --no-codex`.
+set -euo pipefail
+
+readonly REPO="andrewbakercloudscale/whatsapp-relay-admin-ui"
+readonly DEST="${WA_RELAY_DIR:-${HOME}/.local/share/whatsapp-relay-admin-ui}"
+
+usage() {
+  cat <<USAGE
+Installs or updates WhatsApp Relay into ${DEST}
+
+usage: get.sh [--no-codex] [--no-migrate] [--help]
+
+  --no-codex    do not point Codex's whatsapp-relay plugin at this install
+  --no-migrate  do not copy the WhatsApp session from an earlier install
+
+environment:
+  WA_RELAY_DIR  where to keep the checkout (default ~/.local/share/whatsapp-relay-admin-ui)
+
+Needs macOS 14+, git, Node.js 20+ and the Xcode command line tools.
+USAGE
+}
+
+log() { printf '==> %s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+find_node() {
+  local candidate
+  for candidate in /opt/homebrew/opt/node@20/bin/node /opt/homebrew/bin/node /usr/local/bin/node "$(command -v node || true)"; do
+    if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+      local major
+      major="$("${candidate}" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+      if (( major >= 20 )); then
+        printf '%s' "${candidate}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+check_dependencies() {
+  [[ "$(uname -s)" == "Darwin" ]] || die "macOS only"
+  local major
+  major="$(sw_vers -productVersion | cut -d. -f1)"
+  (( major >= 14 )) || die "needs macOS 14 or later (this is $(sw_vers -productVersion))"
+  command -v git >/dev/null || die "git not found: run xcode-select --install"
+  xcode-select -p >/dev/null 2>&1 && command -v swift >/dev/null \
+    || die "Xcode command line tools not found: run xcode-select --install"
+  NODE="$(find_node)" || die "Node.js 20 or later not found: brew install node@20"
+  export PATH="$(dirname "${NODE}"):${PATH}"
+}
+
+fetch_source() {
+  if [[ -d "${DEST}/.git" ]]; then
+    log "Updating ${DEST}"
+    git -C "${DEST}" pull --ff-only --quiet
+  else
+    log "Downloading to ${DEST}"
+    mkdir -p "$(dirname "${DEST}")"
+    git clone --quiet "https://github.com/${REPO}.git" "${DEST}"
+  fi
+}
+
+main() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      -h|--help) usage; exit 0 ;;
+      --no-codex|--no-migrate) ;;
+      *) usage; die "unknown option ${arg}" ;;
+    esac
+  done
+
+  check_dependencies
+  fetch_source
+  log "Installing Node packages"
+  (cd "${DEST}" && npm ci --no-audit --no-fund --loglevel=error)
+  bash "${DEST}/scripts/install-macos.sh" "$@"
+}
+
+main "$@"
