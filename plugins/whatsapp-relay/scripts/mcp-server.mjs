@@ -16,8 +16,10 @@ import {
   stopControllerDaemon
 } from "./controller-process.mjs";
 import { readRelayHost, relayHostRequest, renderQrText } from "./relay-host-client.mjs";
+import { listAccounts, phoneDigits, resolveAccount } from "./accounts.mjs";
 import { credsFile, storeFile } from "./paths.mjs";
 import { WhatsAppRuntime } from "./runtime.mjs";
+import { WhatsAppStore } from "./store.mjs";
 import { normalizeTtsProvider } from "./voice-replier.mjs";
 
 const runtime = new WhatsAppRuntime({
@@ -186,8 +188,68 @@ function controllerSummaryLines(config, processStatus) {
   return lines;
 }
 
-function resolveChatOrError({ chatId, chatName }) {
-  const resolved = runtime.store.resolveChat({ chatId, chatName });
+const ACCOUNT_PARAM = z
+  .string()
+  .min(1)
+  .optional()
+  .describe(
+    "Which linked WhatsApp account to use: its name (e.g. Work), id or phone number. Defaults to the main account. See whatsapp_list_accounts."
+  );
+
+const extraStores = new Map();
+
+function accountLine(account, hostAccount) {
+  const user = hostAccount?.user ? ` +${phoneDigits(hostAccount.user)}` : "";
+  return `account: ${account.label} (${account.id})${user}`;
+}
+
+/**
+ * The account a tool call is about, with the cache to read. The main account uses this
+ * process's runtime (it can also run standalone); extra accounts exist only through the
+ * relay host, which writes their caches.
+ */
+async function accountContext(ref) {
+  const bridgeState = await getBridgeState();
+  const hostAccounts = bridgeState.relayHost?.accounts ?? [];
+  const users = Object.fromEntries(hostAccounts.map((entry) => [entry.id, entry.user]));
+  const accounts = await listAccounts();
+  const account = resolveAccount(accounts, ref, users);
+  const hostAccount = hostAccounts.find((entry) => entry.id === account.id) ?? null;
+  const multi = accounts.length > 1;
+
+  if (account.main) {
+    await refreshStoreIfOwnedElsewhere(bridgeState);
+    return { account, hostAccount, bridgeState, store: runtime.store, multi };
+  }
+
+  if (!bridgeState.relayHost) {
+    throw new Error(
+      `The "${account.label}" account needs the WhatsApp Relay host (menu bar app service), which is not running.`
+    );
+  }
+
+  let cached = extraStores.get(account.id);
+  if (!cached) {
+    cached = { store: new WhatsAppStore(account.paths.storeFile), mtimeMs: -1 };
+    extraStores.set(account.id, cached);
+  }
+  const stat = await fs.stat(account.paths.storeFile).catch(() => null);
+  if (!stat) {
+    cached.store = new WhatsAppStore(account.paths.storeFile);
+    cached.mtimeMs = -1;
+  } else if (stat.mtimeMs !== cached.mtimeMs) {
+    await cached.store.load();
+    cached.mtimeMs = stat.mtimeMs;
+  }
+  return { account, hostAccount, bridgeState, store: cached.store, multi };
+}
+
+function withAccount(context, lines) {
+  return context.multi ? [accountLine(context.account, context.hostAccount), ...lines] : lines;
+}
+
+function resolveChatOrError({ chatId, chatName }, store = runtime.store) {
+  const resolved = store.resolveChat({ chatId, chatName });
   if (resolved.match) {
     return resolved.match;
   }
@@ -216,14 +278,18 @@ const server = new McpServer({
 server.tool(
   "whatsapp_start_auth",
   "Start the local WhatsApp auth flow and return the current terminal-style QR code.",
-  {},
-  async () => {
+  { account: ACCOUNT_PARAM },
+  async ({ account: accountRef }) => {
     try {
       const bridgeState = await getBridgeState();
       if (bridgeState.relayHost) {
-        const status = await relayHostRequest("POST", "/v1/connect");
+        const accounts = await listAccounts();
+        const users = Object.fromEntries((bridgeState.relayHost.accounts ?? []).map((a) => [a.id, a.user]));
+        const target = resolveAccount(accounts, accountRef, users);
+        const all = await relayHostRequest("POST", `/v1/accounts/${encodeURIComponent(target.id)}/connect`);
+        const status = all.accounts?.find((entry) => entry.id === target.id) ?? all;
         if (status.status === "connected") {
-          return textResult(`WhatsApp is already connected as ${status.user ?? "unknown"}.`);
+          return textResult(`WhatsApp (${target.label}) is already connected as ${status.user ?? "unknown"}.`);
         }
         if (!status.qr) {
           return textResult(
@@ -241,6 +307,12 @@ server.tool(
         );
       }
 
+      if (accountRef) {
+        const target = resolveAccount(await listAccounts(), accountRef);
+        if (!target.main) {
+          throw new Error(`The "${target.label}" account needs the WhatsApp Relay host, which is not running.`);
+        }
+      }
       const result = await runtime.startAuthFlow();
       if (result.status === "connected") {
         return textResult(
@@ -272,6 +344,24 @@ server.tool(
   async () => {
     const summary = runtime.summary();
     const bridgeState = await getBridgeState();
+    if (bridgeState.relayHost && (bridgeState.relayHost.accounts?.length ?? 0) > 1) {
+      return textResult(
+        bridgeState.relayHost.accounts
+          .map((entry) =>
+            [
+              `- ${entry.label} (${entry.id}): ${entry.status}`,
+              entry.user ? `  user: ${entry.user}` : null,
+              `  recent_chat_count: ${entry.recentChatCount ?? 0}`,
+              entry.lastDisconnect?.label && entry.status !== "connected"
+                ? `  last_disconnect: ${entry.lastDisconnect.label}`
+                : null
+            ]
+              .filter(Boolean)
+              .join("\n")
+          )
+          .join("\n")
+      );
+    }
     if (bridgeState.relayHost) {
       const host = bridgeState.relayHost;
       const lines = [
@@ -524,17 +614,18 @@ server.tool(
   {
     limit: z.number().int().min(1).max(100).optional(),
     query: z.string().min(1).optional(),
-    unreadOnly: z.boolean().optional()
+    unreadOnly: z.boolean().optional(),
+    account: ACCOUNT_PARAM
   },
-  async ({ limit = 20, query, unreadOnly = false }) => {
+  async ({ limit = 20, query, unreadOnly = false, account }) => {
     try {
-      await refreshStoreIfOwnedElsewhere(await getBridgeState());
-      const chats = runtime.store.listChats({ limit, query, unreadOnly });
+      const context = await accountContext(account);
+      const chats = context.store.listChats({ limit, query, unreadOnly });
       if (!chats.length) {
-        return textResult("No chats matched the requested filter.");
+        return textResult(withAccount(context, ["No chats matched the requested filter."]).join("\n"));
       }
 
-      return textResult(chats.map(chatSummary).join("\n"));
+      return textResult(withAccount(context, chats.map(chatSummary)).join("\n"));
     } catch (error) {
       return textResult(error.message, { isError: true });
     }
@@ -547,20 +638,21 @@ server.tool(
   {
     chatId: z.string().min(1).optional(),
     chatName: z.string().min(1).optional(),
-    limit: z.number().int().min(1).max(100).optional()
+    limit: z.number().int().min(1).max(100).optional(),
+    account: ACCOUNT_PARAM
   },
-  async ({ chatId, chatName, limit = 20 }) => {
+  async ({ chatId, chatName, limit = 20, account }) => {
     try {
-      await refreshStoreIfOwnedElsewhere(await getBridgeState());
-      const chat = resolveChatOrError({ chatId, chatName });
-      const messages = runtime.store.getMessages(chat.id, limit);
+      const context = await accountContext(account);
+      const chat = resolveChatOrError({ chatId, chatName }, context.store);
+      const messages = context.store.getMessages(chat.id, limit);
 
       if (!messages.length) {
-        return textResult(`No cached messages found for ${chat.displayName}.`);
+        return textResult(withAccount(context, [`No cached messages found for ${chat.displayName}.`]).join("\n"));
       }
 
       return textResult(
-        [`chat: ${chat.displayName} (${chat.id})`, ...messages.map(messageSummary)].join("\n")
+        withAccount(context, [`chat: ${chat.displayName} (${chat.id})`, ...messages.map(messageSummary)]).join("\n")
       );
     } catch (error) {
       return textResult(error.message, { isError: true });
@@ -574,10 +666,14 @@ server.tool(
   {
     chatId: z.string().min(1).optional(),
     chatName: z.string().min(1).optional(),
-    count: z.number().int().min(1).max(50).optional()
+    count: z.number().int().min(1).max(50).optional(),
+    account: ACCOUNT_PARAM
   },
-  async ({ chatId, chatName, count = 50 }) => {
+  async ({ chatId, chatName, count = 50, account }) => {
     try {
+      if (account && !resolveAccount(await listAccounts(), account).main) {
+        throw new Error("History sync is only available for the main account.");
+      }
       await ensureDirectRuntimeAvailable("History sync");
       const chat = resolveChatOrError({ chatId, chatName });
       const result = await runtime.syncChatHistory({
@@ -612,36 +708,106 @@ server.tool(
   {
     chatId: z.string().min(1).optional(),
     chatName: z.string().min(1).optional(),
-    text: z.string().min(1).max(4000)
+    text: z.string().min(1).max(4000),
+    account: ACCOUNT_PARAM
   },
-  async ({ chatId, chatName, text }) => {
+  async ({ chatId, chatName, text, account }) => {
     try {
-      await refreshStoreIfOwnedElsewhere(await getBridgeState());
-      const chat = resolveChatOrError({ chatId, chatName });
-      const bridgeState = await getBridgeState();
+      const context = await accountContext(account);
+      const chat = resolveChatOrError({ chatId, chatName }, context.store);
+      const { bridgeState } = context;
+      const from = context.multi ? ` from ${context.account.label}` : "";
 
       if (bridgeState.ownsLiveSession) {
-        await enqueueControllerCommand({
-          type: "send_message",
-          payload: {
-            chatId: chat.id,
-            text
-          }
-        });
-        const hostStatus = bridgeState.relayHost?.status;
+        await enqueueControllerCommand(
+          {
+            type: "send_message",
+            payload: {
+              chatId: chat.id,
+              text
+            }
+          },
+          { outboxDir: context.account.paths.outboxDir }
+        );
+        const hostStatus = context.hostAccount?.status ?? bridgeState.relayHost?.status;
         const via = bridgeState.relayHost ? "the WhatsApp Relay host" : "the controller bridge";
         const warning =
           hostStatus && hostStatus !== "connected"
-            ? ` WARNING: the relay host is ${hostStatus}; the message will send once it reconnects.`
+            ? ` WARNING: this account is ${hostStatus}; the message will send once it reconnects.`
             : "";
         return textResult(
-          `Queued message to ${chat.displayName} (${chat.id}) through ${via}.${warning}`
+          `Queued message${from} to ${chat.displayName} (${chat.id}) through ${via}.${warning}`
         );
       }
 
       const socket = await runtime.ensureConnected();
       await socket.sendMessage(chat.id, { text });
       return textResult(`Sent message to ${chat.displayName} (${chat.id}).`);
+    } catch (error) {
+      return textResult(error.message, { isError: true });
+    }
+  }
+);
+
+server.tool(
+  "whatsapp_list_accounts",
+  "List the WhatsApp accounts linked to this relay, with their status. Pass one as `account` to the other tools.",
+  {},
+  async () => {
+    try {
+      const { relayHost } = await getBridgeState();
+      const hostAccounts = relayHost?.accounts ?? [];
+      const accounts = await listAccounts();
+      return textResult(
+        accounts
+          .map((account) => {
+            const live = hostAccounts.find((entry) => entry.id === account.id);
+            const user = live?.user ? ` +${phoneDigits(live.user)}` : "";
+            const name = live?.userName ? ` "${live.userName}"` : "";
+            const status = live?.status ?? (relayHost ? "unknown" : "relay host not running");
+            return `- ${account.label} (id: ${account.id}${account.main ? ", default" : ""}):${user}${name} ${status}`;
+          })
+          .join("\n")
+      );
+    } catch (error) {
+      return textResult(error.message, { isError: true });
+    }
+  }
+);
+
+server.tool(
+  "whatsapp_add_account",
+  "Link another WhatsApp account (a second number) to the relay and return its QR code to scan from that phone.",
+  { name: z.string().min(1).max(40).describe("A short name for the account, e.g. Work.") },
+  async ({ name }) => {
+    try {
+      const { relayHost } = await getBridgeState();
+      if (!relayHost) {
+        throw new Error("Adding accounts needs the WhatsApp Relay host (menu bar app service), which is not running.");
+      }
+      const before = new Set((relayHost.accounts ?? []).map((entry) => entry.id));
+      let status = await relayHostRequest("POST", "/v1/accounts", { body: { label: name } });
+      const added = status.accounts.find((entry) => !before.has(entry.id));
+      for (let attempt = 0; attempt < 20 && added && !status.accounts.find((e) => e.id === added.id)?.qr; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        status = await relayHostRequest("GET", "/v1/status");
+      }
+      const entry = status.accounts.find((e) => e.id === added?.id);
+      if (!entry?.qr) {
+        return textResult(
+          `Added "${name}". Open the WhatsApp Relay UI menu bar app to scan its QR code.`
+        );
+      }
+      return textResult(
+        [
+          `Added "${entry.label}" (id: ${entry.id}). Scan this QR code from the phone with that number (or use the WhatsApp Relay UI menu bar app):`,
+          "",
+          formatQrBlock(renderQrText(entry.qr)),
+          "",
+          "WhatsApp -> Settings -> Linked Devices -> Link a Device",
+          `Then pass account: "${entry.label}" to the other WhatsApp tools.`
+        ].join("\n")
+      );
     } catch (error) {
       return textResult(error.message, { isError: true });
     }

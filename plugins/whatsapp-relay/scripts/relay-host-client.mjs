@@ -39,13 +39,14 @@ export async function readRelayHost(filePath = hostStateFile) {
   return state;
 }
 
-export async function relayHostRequest(method, path, { timeoutMs = 25_000 } = {}) {
+export async function relayHostRequest(method, path, { timeoutMs = 25_000, body } = {}) {
   const state = await readRelayHost();
   if (!state) {
     throw new Error("The WhatsApp Relay host is not running.");
   }
   const token = (await fs.readFile(hostTokenFile, "utf8")).trim();
 
+  const payload = body === undefined ? null : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
@@ -54,7 +55,10 @@ export async function relayHostRequest(method, path, { timeoutMs = 25_000 } = {}
         method,
         path,
         timeout: timeoutMs,
-        headers: { authorization: `Bearer ${token}` }
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(payload ? { "content-type": "application/json" } : {})
+        }
       },
       (res) => {
         let body = "";
@@ -76,7 +80,7 @@ export async function relayHostRequest(method, path, { timeoutMs = 25_000 } = {}
     );
     req.on("timeout", () => req.destroy(new Error("Relay host request timed out.")));
     req.on("error", reject);
-    req.end();
+    req.end(payload ?? undefined);
   });
 }
 

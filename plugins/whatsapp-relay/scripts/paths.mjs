@@ -34,6 +34,25 @@ export const controllerOutboxFailedDir = path.join(dataDir, "controller-outbox.f
 export const hostStateFile = path.join(dataDir, "relay-host.json");
 export const hostTokenFile = path.join(dataDir, "relay-host.token");
 export const hostLogFile = path.join(dataDir, "relay-host.log");
+// Extra WhatsApp accounts live in accounts/<id>/ with the same layout as the main one,
+// which keeps the data dir root (so existing installs need no migration).
+export const accountsDir = path.join(dataDir, "accounts");
+export const removedAccountsDir = path.join(dataDir, "accounts.removed");
+
+/** Files of one account rooted at dir (the data dir for the main account). */
+export function accountPaths(dir = dataDir) {
+  const auth = path.join(dir, "auth");
+  return {
+    dir,
+    authDir: auth,
+    credsFile: path.join(auth, "creds.json"),
+    storeFile: path.join(dir, "store.json"),
+    runtimeFile: path.join(dir, "runtime.json"),
+    outboxDir: path.join(dir, "controller-outbox"),
+    outboxFailedDir: path.join(dir, "controller-outbox.failed")
+  };
+}
+
 export const controllerDaemonScript = path.join(scriptDir, "controller-daemon.mjs");
 export const globalControllerOwnerFile = path.join(
   process.env.HOME ?? repoRoot,

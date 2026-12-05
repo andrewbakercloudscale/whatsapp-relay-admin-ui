@@ -11,7 +11,17 @@ if (relayHost) {
   if (relayHost.lastDisconnect?.label) {
     process.stdout.write(`last_disconnect: ${relayHost.lastDisconnect.label}\n`);
   }
-  process.exit(relayHost.status === "connected" ? 0 : 1);
+  const accounts = relayHost.accounts ?? [];
+  if (accounts.length > 1) {
+    process.stdout.write("accounts:\n");
+    for (const account of accounts) {
+      process.stdout.write(`  - ${account.label} (${account.id}): ${account.status}${account.user ? ` ${account.user}` : ""}\n`);
+    }
+  }
+  const allConnected = accounts.length
+    ? accounts.every((account) => account.status === "connected")
+    : relayHost.status === "connected";
+  process.exit(allConnected ? 0 : 1);
 }
 
 const runtime = new WhatsAppRuntime({

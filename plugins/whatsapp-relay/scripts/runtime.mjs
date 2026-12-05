@@ -14,7 +14,7 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 
-import { authDir, credsFile, ensureRuntimeDirs, runtimeFile, storeFile } from "./paths.mjs";
+import { accountPaths, ensureRuntimeDirs } from "./paths.mjs";
 import { WhatsAppStore } from "./store.mjs";
 
 const require = createRequire(import.meta.url);
@@ -142,9 +142,11 @@ function payloadHasChat(payload, chatId) {
 }
 
 export class WhatsAppRuntime {
-  constructor({ logLevel = "warn" } = {}) {
+  /** paths: accountPaths(dir) of the account to run; defaults to the main account. */
+  constructor({ logLevel = "warn", paths = accountPaths() } = {}) {
+    this.paths = paths;
     this.logger = createLogger(logLevel);
-    this.store = new WhatsAppStore(storeFile);
+    this.store = new WhatsAppStore(paths.storeFile);
     this.events = new EventEmitter();
     this.socket = null;
     this.startPromise = null;
@@ -152,25 +154,26 @@ export class WhatsAppRuntime {
     this.closing = false;
     this.state = {
       status: "idle",
-      hasCreds: existsSync(credsFile),
+      hasCreds: existsSync(paths.credsFile),
       user: null,
       lastQrAt: null,
       currentQrText: null,
       currentQr: null,
       connectedAt: null,
       lastDisconnect: null,
-      authDir,
-      runtimeFile
+      authDir: paths.authDir,
+      runtimeFile: paths.runtimeFile
     };
   }
 
   async initialize() {
     await ensureRuntimeDirs();
+    await fs.mkdir(this.paths.authDir, { recursive: true });
     await this.store.load();
   }
 
   hasSavedCreds() {
-    return existsSync(credsFile);
+    return existsSync(this.paths.credsFile);
   }
 
   summary() {
@@ -201,7 +204,7 @@ export class WhatsAppRuntime {
     // Never leave an older socket alive beside the new one: two sockets on the
     // same credentials make WhatsApp close one with connection_replaced.
     this.#endSocket(this.socket);
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    const { state, saveCreds } = await useMultiFileAuthState(this.paths.authDir);
     const { version } = await fetchLatestWaWebVersion();
 
     this.state.status = "connecting";
@@ -394,6 +397,7 @@ export class WhatsAppRuntime {
 
   /** Move the auth directory aside; returns the new path, or null if there was none. */
   async archiveAuth(reason = "archived") {
+    const { authDir } = this.paths;
     if (!existsSync(authDir)) {
       return null;
     }

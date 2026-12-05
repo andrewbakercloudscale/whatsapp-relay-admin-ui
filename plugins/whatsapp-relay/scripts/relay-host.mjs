@@ -1,20 +1,28 @@
-// WhatsApp Relay host: the single long-running owner of the WhatsApp socket.
+// WhatsApp Relay host: the single long-running owner of the WhatsApp sockets.
 //
 // Codex starts one MCP server per session. Upstream, each of those opened its
 // own WhatsApp socket on the same credentials, and WhatsApp allows one: the
 // newer socket replaces the older, which closes with connection_replaced and
 // (by design) never reconnects. That is the "it periodically breaks" failure.
 //
-// This host owns the socket instead. MCP servers see it through
-// relay-host.json, read the cache it keeps, and send through the outbox. It
-// also serves a small admin API on 127.0.0.1 for the menu bar app.
+// This host owns the sockets instead, one per linked WhatsApp account. MCP
+// servers see it through relay-host.json, read the cache it keeps, and send
+// through each account's outbox. It also serves a small admin API on 127.0.0.1
+// for the menu bar app.
 
 import crypto from "node:crypto";
-import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import process from "node:process";
 
+import {
+  MAIN_ACCOUNT_ID,
+  createAccount,
+  listAccounts,
+  phoneDigits,
+  removeAccount,
+  renameAccount
+} from "./accounts.mjs";
 import {
   claimGlobalControllerOwner,
   releaseGlobalControllerOwner
@@ -42,28 +50,22 @@ console.debug = () => {};
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.WHATSAPP_RELAY_HOST_PORT ?? 47321);
+const LOG_LEVEL = process.env.WHATSAPP_LOG_LEVEL ?? "warn";
 const STATE_WRITE_MS = 5_000;
 const OUTBOX_POLL_MS = 1_000;
-const OWNER_RETRY_MS = 30_000;
+const WATCHDOG_MS = 5_000;
 const QR_WINDOW_MS = 3 * 60_000;
-const EVENT_LIMIT = 50;
-
-const runtime = new WhatsAppRuntime({
-  logLevel: process.env.WHATSAPP_LOG_LEVEL ?? "warn"
-});
+const EVENT_LIMIT = 80;
+const MAX_BODY_BYTES = 4096;
 
 const host = {
   startedAt: new Date().toISOString(),
   ownsController: false,
   blockedBy: null,
-  qrDeadline: null,
-  linking: false,
   events: [],
-  lastStatus: null,
-  processingOutbox: false,
   shuttingDown: false,
-  lastMessage: null,
-  lastActivityAt: null
+  /** id -> Account, in display order (main first). */
+  accounts: new Map()
 };
 
 const PREVIEW_WORDS = 20;
@@ -96,9 +98,11 @@ const TYPE_LABELS = {
   pollCreationMessageV3: "Poll"
 };
 
+// The store keeps "[imageMessage]" as the text of media without a caption.
+const PLACEHOLDER = /^\[(\w+)\]$/;
+
 function preview(text, type) {
-  // The store keeps "[imageMessage]" as the text of media without a caption.
-  const placeholder = /^\[(\w+)\]$/.exec(text ?? "");
+  const placeholder = PLACEHOLDER.exec(text ?? "");
   if (placeholder) type = placeholder[1];
   if (!text || placeholder) {
     return `[${TYPE_LABELS[type] ?? type ?? "message"}]`;
@@ -107,154 +111,372 @@ function preview(text, type) {
   return words.slice(0, PREVIEW_WORDS).join(" ") + (words.length > PREVIEW_WORDS ? " …" : "");
 }
 
-function chatName(chatId) {
-  const chats = runtime.store.data.chats ?? {};
-  const contacts = runtime.store.data.contacts ?? {};
-  return chats[chatId] ? preferredChatName(chats[chatId], contacts[chatId]) : chatId;
-}
-
 function isIncoming(chatId, fromMe) {
   return !fromMe && chatId && chatId !== "status@broadcast" && !chatId.endsWith("@newsletter");
-}
-
-function rememberLastMessage(entry) {
-  if (!host.lastMessage || (entry.timestamp ?? 0) >= (host.lastMessage.timestamp ?? 0)) {
-    host.lastMessage = entry;
-  }
-}
-
-/** Newest incoming message already in the cache, so the UI has one before live traffic. */
-function seedLastMessage() {
-  for (const [chatId, list] of Object.entries(runtime.store.data.messages ?? {})) {
-    for (const message of list ?? []) {
-      if (!isIncoming(chatId, message.fromMe) || SILENT_TYPES.has(message.messageType) || SILENT_TYPES.has(/^\[(\w+)\]$/.exec(message.text ?? "")?.[1])) continue;
-      rememberLastMessage({
-        timestamp: message.timestamp ?? 0,
-        chatId,
-        chatName: chatName(chatId),
-        isGroup: chatId.endsWith("@g.us"),
-        from: message.pushName || message.participant || chatName(chatId),
-        preview: preview(message.text, message.messageType),
-        live: false
-      });
-    }
-  }
-}
-
-function onMessagesUpsert({ messages = [] } = {}) {
-  host.lastActivityAt = new Date().toISOString();
-  for (const message of messages) {
-    const chatId = message?.key?.remoteJid;
-    if (!isIncoming(chatId, message?.key?.fromMe)) continue;
-    const type = extractMessageType(message.message);
-    const text = extractMessageText(message.message);
-    if (SILENT_TYPES.has(type)) continue;
-    rememberLastMessage({
-      timestamp: normalizeTimestamp(message.messageTimestamp) ?? Math.floor(Date.now() / 1000),
-      chatId,
-      chatName: chatName(chatId),
-      isGroup: chatId.endsWith("@g.us"),
-      from: message.pushName || message.key?.participant || chatName(chatId),
-      preview: preview(text, type),
-      live: true
-    });
-  }
 }
 
 function log(message) {
   process.stdout.write(`[${new Date().toISOString()}] ${message}\n`);
 }
 
-function recordEvent(kind, detail = null) {
-  host.events.push({ at: new Date().toISOString(), kind, detail });
+function recordEvent(kind, detail = null, account = null) {
+  host.events.push({ at: new Date().toISOString(), kind, detail, account: account?.id ?? null });
   if (host.events.length > EVENT_LIMIT) {
     host.events.splice(0, host.events.length - EVENT_LIMIT);
   }
-  log(`${kind}${detail ? `: ${detail}` : ""}`);
+  log(`${account ? `[${account.id}] ` : ""}${kind}${detail ? `: ${detail}` : ""}`);
 }
 
-/**
- * One status word for the UI, ordered by what the user has to do about it.
- * healthy: connected. working: connecting/awaiting QR. broken: needs action.
- */
-function hostStatus() {
-  const summary = runtime.summary();
+function httpError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
 
-  if (host.blockedBy) {
-    return { status: "blocked", health: "broken" };
+/** One linked (or being linked) WhatsApp account and its socket. */
+class Account {
+  constructor(info) {
+    this.id = info.id;
+    this.label = info.label;
+    this.main = info.main;
+    this.createdAt = info.createdAt ?? null;
+    this.paths = info.paths;
+    this.runtime = new WhatsAppRuntime({ logLevel: LOG_LEVEL, paths: info.paths });
+    this.linking = false;
+    this.qrDeadline = null;
+    this.lastStatus = null;
+    this.lastMessage = null;
+    this.lastActivityAt = null;
+    this.processingOutbox = false;
   }
 
-  if (!summary.hasCreds && summary.status !== "awaiting_qr_scan" && summary.status !== "connecting") {
-    return { status: "not_linked", health: "broken" };
+  async init() {
+    await this.runtime.initialize();
+    await fs.mkdir(this.paths.outboxDir, { recursive: true });
+    await fs.mkdir(this.paths.outboxFailedDir, { recursive: true });
+    this.runtime.on("connection.update", () => noteStatusChange());
+    this.runtime.on("messages.upsert", (payload) => this.onMessagesUpsert(payload));
+    this.seedLastMessage();
   }
 
-  switch (summary.status) {
-    case "connected":
-      return { status: "connected", health: "healthy" };
-    case "connecting":
-    case "idle":
-      return { status: "connecting", health: "working" };
-    case "awaiting_qr_scan":
-      return { status: "awaiting_qr_scan", health: "working" };
-    case "stopped":
-      return { status: "stopped", health: "broken" };
-    case "logged_out":
-    case "not_linked":
+  get user() {
+    return this.runtime.summary().user?.id ?? null;
+  }
+
+  chatName(chatId) {
+    const chats = this.runtime.store.data.chats ?? {};
+    const contacts = this.runtime.store.data.contacts ?? {};
+    return chats[chatId] ? preferredChatName(chats[chatId], contacts[chatId]) : chatId;
+  }
+
+  rememberLastMessage(entry) {
+    if (!this.lastMessage || (entry.timestamp ?? 0) >= (this.lastMessage.timestamp ?? 0)) {
+      this.lastMessage = entry;
+    }
+  }
+
+  /** Newest incoming message already in the cache, so the UI has one before live traffic. */
+  seedLastMessage() {
+    for (const [chatId, list] of Object.entries(this.runtime.store.data.messages ?? {})) {
+      for (const message of list ?? []) {
+        if (
+          !isIncoming(chatId, message.fromMe) ||
+          SILENT_TYPES.has(message.messageType) ||
+          SILENT_TYPES.has(PLACEHOLDER.exec(message.text ?? "")?.[1])
+        ) {
+          continue;
+        }
+        this.rememberLastMessage({
+          timestamp: message.timestamp ?? 0,
+          chatId,
+          chatName: this.chatName(chatId),
+          isGroup: chatId.endsWith("@g.us"),
+          from: message.pushName || message.participant || this.chatName(chatId),
+          preview: preview(message.text, message.messageType),
+          live: false
+        });
+      }
+    }
+  }
+
+  onMessagesUpsert({ messages = [] } = {}) {
+    this.lastActivityAt = new Date().toISOString();
+    for (const message of messages) {
+      const chatId = message?.key?.remoteJid;
+      if (!isIncoming(chatId, message?.key?.fromMe)) continue;
+      const type = extractMessageType(message.message);
+      if (SILENT_TYPES.has(type)) continue;
+      this.rememberLastMessage({
+        timestamp: normalizeTimestamp(message.messageTimestamp) ?? Math.floor(Date.now() / 1000),
+        chatId,
+        chatName: this.chatName(chatId),
+        isGroup: chatId.endsWith("@g.us"),
+        from: message.pushName || message.key?.participant || this.chatName(chatId),
+        preview: preview(extractMessageText(message.message), type),
+        live: true
+      });
+    }
+  }
+
+  /**
+   * One status word for the UI, ordered by what the user has to do about it.
+   * healthy: connected. working: connecting/awaiting QR. broken: needs action.
+   */
+  status() {
+    const summary = this.runtime.summary();
+
+    if (host.blockedBy) {
+      return { status: "blocked", health: "broken" };
+    }
+
+    if (!summary.hasCreds && summary.status !== "awaiting_qr_scan" && summary.status !== "connecting") {
       return { status: "not_linked", health: "broken" };
-    default:
-      return { status: summary.status, health: "broken" };
+    }
+
+    switch (summary.status) {
+      case "connected":
+        return { status: "connected", health: "healthy" };
+      case "connecting":
+      case "idle":
+        return { status: "connecting", health: "working" };
+      case "awaiting_qr_scan":
+        return { status: "awaiting_qr_scan", health: "working" };
+      case "stopped":
+        return { status: "stopped", health: "broken" };
+      case "logged_out":
+      case "not_linked":
+        return { status: "not_linked", health: "broken" };
+      default:
+        return { status: summary.status, health: "broken" };
+    }
   }
+
+  snapshot() {
+    const summary = this.runtime.summary();
+    const { status, health } = this.status();
+    return {
+      id: this.id,
+      label: this.label,
+      main: this.main,
+      status,
+      health,
+      rawStatus: summary.status,
+      user: summary.user?.id ?? null,
+      userName: summary.user?.name ?? null,
+      hasCreds: summary.hasCreds,
+      connectedAt: summary.connectedAt ?? null,
+      lastDisconnect: summary.lastDisconnect ?? null,
+      qr: summary.currentQr ?? null,
+      lastQrAt: summary.lastQrAt ?? null,
+      qrExpiresAt: this.qrDeadline ? new Date(this.qrDeadline).toISOString() : null,
+      recentChatCount: summary.recentChatCount,
+      lastMessage: this.lastMessage
+        ? { ...this.lastMessage, at: new Date(this.lastMessage.timestamp * 1000).toISOString() }
+        : null,
+      lastActivityAt: this.lastActivityAt,
+      dataDir: this.paths.dir,
+      storeFile: this.paths.storeFile,
+      outboxDir: this.paths.outboxDir
+    };
+  }
+
+  async connect({ link = false } = {}) {
+    if (!(await claimOwnership())) {
+      throw httpError(409, `Blocked: the session is held by ${host.blockedBy}.`);
+    }
+
+    const { status } = this.runtime.summary();
+    if (status === "connected" || status === "connecting") {
+      return;
+    }
+
+    if (!this.runtime.hasSavedCreds()) {
+      if (!link) {
+        return;
+      }
+      this.linking = true;
+      this.qrDeadline = Date.now() + QR_WINDOW_MS;
+      recordEvent("link_started", "waiting for QR scan", this);
+    }
+
+    await this.runtime.start({ printQrToTerminal: false, force: true });
+  }
+
+  async reconnect() {
+    recordEvent("reconnect_requested", null, this);
+    await this.runtime.stop();
+    await this.connect({ link: false });
+  }
+
+  async disconnect() {
+    recordEvent("disconnect_requested", "unlinking this device", this);
+    const archived = await this.runtime.logout();
+    this.linking = false;
+    this.qrDeadline = null;
+    recordEvent("unlinked", archived ? `old auth kept at ${archived}` : null, this);
+  }
+
+  async watchdog() {
+    const summary = this.runtime.summary();
+
+    // Linking window: stop spinning fresh QR codes nobody is scanning.
+    if (this.linking && summary.status === "connected") {
+      this.linking = false;
+      this.qrDeadline = null;
+      recordEvent("linked", summary.user?.id ?? null, this);
+      await this.checkDuplicate();
+    } else if (this.linking && this.qrDeadline && Date.now() > this.qrDeadline && !this.runtime.hasSavedCreds()) {
+      this.linking = false;
+      this.qrDeadline = null;
+      await this.runtime.stop();
+      recordEvent("link_expired", "QR not scanned in time", this);
+    }
+
+    // The phone removed this linked device: keep the dead auth aside, report it.
+    if (summary.status === "logged_out" && this.runtime.hasSavedCreds()) {
+      const archived = await this.runtime.archiveAuth("logged-out");
+      await this.runtime.stop();
+      recordEvent("logged_out_by_phone", archived ? `old auth kept at ${archived}` : null, this);
+    }
+
+    // connection_replaced: someone else opened a socket with our credentials.
+    // Upstream gives up here; the host is the only intended owner, so take it back
+    // after a pause, but say so in the event log because it means a rogue client.
+    if (
+      summary.status === "disconnected" &&
+      summary.lastDisconnect?.label === "connection_replaced" &&
+      Date.now() - Date.parse(summary.lastDisconnect.at) > 60_000
+    ) {
+      recordEvent("reclaiming", "session was replaced by another client; reconnecting", this);
+      await this.runtime
+        .start({ printQrToTerminal: false, force: true })
+        .catch((error) => log(error.message));
+    }
+  }
+
+  /** Scanning the QR with a phone that is already linked here would only duplicate it. */
+  async checkDuplicate() {
+    const mine = phoneDigits(this.user);
+    if (!mine) return;
+    const other = [...host.accounts.values()].find(
+      (account) => account !== this && phoneDigits(account.user) === mine
+    );
+    if (!other) return;
+    recordEvent(
+      "duplicate_account",
+      `+${mine} is already linked as ${other.label}; unlinking this copy`,
+      this
+    );
+    await this.runtime.logout().catch(() => {});
+  }
+
+  async processOutbox() {
+    if (this.processingOutbox || this.runtime.summary().status !== "connected") {
+      return;
+    }
+
+    this.processingOutbox = true;
+    try {
+      await drainControllerCommands(
+        async (command) => {
+          if (command.type !== "send_message") {
+            throw Object.assign(new Error(`Unknown command type: ${command.type}`), {
+              code: "ERR_CONTROLLER_COMMAND_INVALID"
+            });
+          }
+          const { chatId, text } = command.payload ?? {};
+          if (!chatId || typeof text !== "string" || !text.trim()) {
+            throw Object.assign(new Error("send_message needs chatId and text."), {
+              code: "ERR_CONTROLLER_COMMAND_INVALID"
+            });
+          }
+          const socket = await this.runtime.ensureConnected(10_000);
+          await socket.sendMessage(chatId, { text });
+          recordEvent("sent", chatId, this);
+        },
+        { outboxDir: this.paths.outboxDir, failedDir: this.paths.outboxFailedDir }
+      );
+    } finally {
+      this.processingOutbox = false;
+    }
+  }
+
+  async stop() {
+    await this.runtime.stop().catch(() => {});
+  }
+}
+
+function mainAccount() {
+  return host.accounts.get(MAIN_ACCOUNT_ID);
+}
+
+function getAccount(id) {
+  const account = host.accounts.get(id);
+  if (!account) {
+    throw httpError(404, `No account "${id}".`);
+  }
+  return account;
+}
+
+async function addAccount(info) {
+  const account = new Account(info);
+  await account.init();
+  host.accounts.set(account.id, account);
+  return account;
+}
+
+const HEALTH_RANK = { healthy: 0, working: 1, broken: 2 };
+
+/** The worst health of any account: one broken account turns the menu bar icon red. */
+function overallHealth(accounts) {
+  return accounts.reduce(
+    (worst, account) => (HEALTH_RANK[account.health] > HEALTH_RANK[worst] ? account.health : worst),
+    "healthy"
+  );
 }
 
 function snapshot() {
-  const summary = runtime.summary();
-  const { status, health } = hostStatus();
+  const accounts = [...host.accounts.values()].map((account) => account.snapshot());
+  const main = accounts.find((account) => account.main) ?? accounts[0];
   return {
     pid: process.pid,
     port: PORT,
-    status,
-    health,
-    rawStatus: summary.status,
-    user: summary.user?.id ?? null,
-    userName: summary.user?.name ?? null,
-    hasCreds: summary.hasCreds,
-    connectedAt: summary.connectedAt ?? null,
-    lastDisconnect: summary.lastDisconnect ?? null,
-    qr: summary.currentQr ?? null,
-    lastQrAt: summary.lastQrAt ?? null,
-    qrExpiresAt: host.qrDeadline ? new Date(host.qrDeadline).toISOString() : null,
+    // The main account's fields stay at the top level for older clients.
+    ...main,
+    accountId: main.id,
+    overallHealth: overallHealth(accounts),
+    accounts,
     blockedBy: host.blockedBy,
-    recentChatCount: summary.recentChatCount,
-    lastMessage: host.lastMessage
-      ? { ...host.lastMessage, at: new Date(host.lastMessage.timestamp * 1000).toISOString() }
-      : null,
-    lastActivityAt: host.lastActivityAt,
-    dataDir,
     hostStartedAt: host.startedAt,
     updatedAt: new Date().toISOString(),
-    events: host.events.slice(-20)
+    events: host.events.slice(-30)
   };
 }
 
 async function writeStateFile() {
   const state = snapshot();
-  // The QR and message preview are for the admin API only; keep them off disk.
-  delete state.qr;
-  delete state.lastMessage;
+  // QR codes and message previews are for the admin API only; keep them off disk.
+  const scrub = (entry) => {
+    delete entry.qr;
+    delete entry.lastMessage;
+  };
+  scrub(state);
+  state.accounts.forEach(scrub);
   const temp = `${hostStateFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(temp, JSON.stringify(state, null, 2));
   await fs.rename(temp, hostStateFile);
 }
 
 function noteStatusChange() {
-  const { status } = hostStatus();
-  if (status !== host.lastStatus) {
-    const disconnect = runtime.summary().lastDisconnect?.label;
-    recordEvent(
-      `status:${status}`,
-      status !== "connected" && disconnect ? `last_disconnect=${disconnect}` : null
-    );
-    host.lastStatus = status;
+  for (const account of host.accounts.values()) {
+    const { status } = account.status();
+    if (status !== account.lastStatus) {
+      const disconnect = account.runtime.summary().lastDisconnect?.label;
+      recordEvent(
+        `status:${status}`,
+        status !== "connected" && disconnect ? `last_disconnect=${disconnect}` : null,
+        account
+      );
+      account.lastStatus = status;
+    }
   }
   writeStateFile().catch((error) => log(`failed to write host state: ${error.message}`));
 }
@@ -299,115 +521,24 @@ async function claimOwnership() {
   return false;
 }
 
-async function connect({ link = false } = {}) {
-  if (!(await claimOwnership())) {
-    throw Object.assign(new Error(`Blocked: the session is held by ${host.blockedBy}.`), {
-      statusCode: 409
-    });
-  }
-
-  const summary = runtime.summary();
-  if (summary.status === "connected" || summary.status === "connecting") {
-    return;
-  }
-
-  if (!runtime.hasSavedCreds()) {
-    if (!link) {
-      return;
-    }
-    host.linking = true;
-    host.qrDeadline = Date.now() + QR_WINDOW_MS;
-    recordEvent("link_started", "waiting for QR scan");
-  }
-
-  await runtime.start({ printQrToTerminal: false, force: true });
-}
-
-async function reconnect() {
-  recordEvent("reconnect_requested");
-  await runtime.stop();
-  await connect({ link: false });
-}
-
-async function disconnect() {
-  recordEvent("disconnect_requested", "unlinking this device");
-  const archived = await runtime.logout();
-  host.linking = false;
-  host.qrDeadline = null;
-  recordEvent("unlinked", archived ? `old auth kept at ${archived}` : null);
-}
-
 async function watchdog() {
-  const summary = runtime.summary();
-
-  // Retry ownership if another process held it, then bring the socket up.
+  // Retry ownership if another process held it, then bring the sockets up.
   if (!host.ownsController) {
     if (await claimOwnership()) {
       recordEvent("ownership_acquired");
-      await connect({ link: false }).catch((error) => log(error.message));
+      for (const account of host.accounts.values()) {
+        await account.connect({ link: false }).catch((error) => log(error.message));
+      }
     }
     return;
   }
 
-  // Linking window: stop spinning fresh QR codes nobody is scanning.
-  if (host.linking && summary.status === "connected") {
-    host.linking = false;
-    host.qrDeadline = null;
-    recordEvent("linked", summary.user?.id ?? null);
-  } else if (host.linking && host.qrDeadline && Date.now() > host.qrDeadline && !runtime.hasSavedCreds()) {
-    host.linking = false;
-    host.qrDeadline = null;
-    await runtime.stop();
-    recordEvent("link_expired", "QR not scanned in time");
-  }
-
-  // The phone removed this linked device: keep the dead auth aside, report it.
-  if (summary.status === "logged_out" && runtime.hasSavedCreds()) {
-    const archived = await runtime.archiveAuth("logged-out");
-    await runtime.stop();
-    recordEvent("logged_out_by_phone", archived ? `old auth kept at ${archived}` : null);
-  }
-
-  // connection_replaced: someone else opened a socket with our credentials.
-  // Upstream gives up here; the host is the only intended owner, so take it back
-  // after a pause, but say so in the event log because it means a rogue client.
-  if (
-    summary.status === "disconnected" &&
-    summary.lastDisconnect?.label === "connection_replaced" &&
-    Date.now() - Date.parse(summary.lastDisconnect.at) > 60_000
-  ) {
-    recordEvent("reclaiming", "session was replaced by another client; reconnecting");
-    await runtime.start({ printQrToTerminal: false, force: true }).catch((error) => log(error.message));
+  for (const account of host.accounts.values()) {
+    await account.watchdog().catch((error) => log(`[${account.id}] watchdog: ${error.message}`));
   }
 }
 
-async function processOutbox() {
-  if (host.processingOutbox || runtime.summary().status !== "connected") {
-    return;
-  }
-
-  host.processingOutbox = true;
-  try {
-    await drainControllerCommands(async (command) => {
-      if (command.type !== "send_message") {
-        throw Object.assign(new Error(`Unknown command type: ${command.type}`), {
-          code: "ERR_CONTROLLER_COMMAND_INVALID"
-        });
-      }
-      const { chatId, text } = command.payload ?? {};
-      if (!chatId || typeof text !== "string" || !text.trim()) {
-        throw Object.assign(new Error("send_message needs chatId and text."), {
-          code: "ERR_CONTROLLER_COMMAND_INVALID"
-        });
-      }
-      const socket = await runtime.ensureConnected(10_000);
-      await socket.sendMessage(chatId, { text });
-      recordEvent("sent", chatId);
-    });
-  } finally {
-    host.processingOutbox = false;
-  }
-}
+// MARK: Admin API
 
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
@@ -416,6 +547,82 @@ function sendJson(res, statusCode, body) {
     "cache-control": "no-store"
   });
   res.end(payload);
+}
+
+async function readJsonBody(req) {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > MAX_BODY_BYTES) {
+      throw httpError(413, "request too large");
+    }
+  }
+  if (!body.trim()) return {};
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw httpError(400, "invalid JSON");
+  }
+}
+
+async function handle(req, url) {
+  const method = req.method;
+  let parts = url.pathname.split("/").filter(Boolean); // ["v1", ...]
+
+  if (method === "GET" && url.pathname === "/v1/status") {
+    return snapshot();
+  }
+
+  // Legacy single-account routes (/v1/connect etc.) act on the main account.
+  if (method === "POST" && parts.length === 2 && ["connect", "reconnect", "disconnect"].includes(parts[1])) {
+    parts = ["v1", "accounts", MAIN_ACCOUNT_ID, parts[1]];
+  }
+
+  if (parts[0] !== "v1" || parts[1] !== "accounts") {
+    throw httpError(404, "not_found");
+  }
+
+  // POST /v1/accounts {label}: add an account and start linking it (QR).
+  if (parts.length === 2 && method === "POST") {
+    const { label } = await readJsonBody(req);
+    const info = await createAccount(label);
+    const account = await addAccount(info);
+    recordEvent("account_added", account.label, account);
+    await account.connect({ link: true });
+    return snapshot();
+  }
+
+  const account = getAccount(parts[2]);
+  const action = parts[3];
+
+  if (parts.length === 3 && method === "DELETE") {
+    if (account.main) throw httpError(400, "The main account can be unlinked but not removed.");
+    if (account.runtime.hasSavedCreds()) await account.disconnect();
+    await account.stop();
+    host.accounts.delete(account.id);
+    const movedTo = await removeAccount(account);
+    recordEvent("account_removed", `${account.label}; files kept at ${movedTo}`);
+    return snapshot();
+  }
+
+  if (parts.length === 3 && method === "PATCH") {
+    const { label } = await readJsonBody(req);
+    const renamed = await renameAccount(account, label);
+    account.label = renamed.label;
+    recordEvent("account_renamed", renamed.label, account);
+    return snapshot();
+  }
+
+  if (parts.length === 4 && method === "POST") {
+    if (action === "connect") await account.connect({ link: true });
+    else if (action === "reconnect") await account.reconnect();
+    else if (action === "disconnect") await account.disconnect();
+    else throw httpError(404, "not_found");
+    noteStatusChange();
+    return snapshot();
+  }
+
+  throw httpError(404, "not_found");
 }
 
 function startAdminServer(token) {
@@ -439,29 +646,7 @@ function startAdminServer(token) {
     }
 
     try {
-      if (req.method === "GET" && url.pathname === "/v1/status") {
-        return sendJson(res, 200, snapshot());
-      }
-
-      if (req.method === "POST" && url.pathname === "/v1/connect") {
-        await connect({ link: true });
-        noteStatusChange();
-        return sendJson(res, 200, snapshot());
-      }
-
-      if (req.method === "POST" && url.pathname === "/v1/reconnect") {
-        await reconnect();
-        noteStatusChange();
-        return sendJson(res, 200, snapshot());
-      }
-
-      if (req.method === "POST" && url.pathname === "/v1/disconnect") {
-        await disconnect();
-        noteStatusChange();
-        return sendJson(res, 200, snapshot());
-      }
-
-      return sendJson(res, 404, { error: "not_found" });
+      return sendJson(res, 200, await handle(req, url));
     } catch (error) {
       return sendJson(res, error.statusCode ?? 500, { error: error.message });
     }
@@ -483,7 +668,7 @@ async function shutdown(code = 0) {
   host.shuttingDown = true;
   recordEvent("host_stopping");
 
-  await runtime.stop().catch(() => {});
+  await Promise.all([...host.accounts.values()].map((account) => account.stop()));
   if (host.ownsController) {
     await releaseGlobalControllerOwner().catch(() => {});
   }
@@ -495,21 +680,23 @@ process.on("SIGTERM", () => void shutdown(0));
 process.on("SIGINT", () => void shutdown(0));
 
 await ensureRuntimeDirs();
-await runtime.initialize();
+for (const info of await listAccounts()) {
+  await addAccount(info);
+}
 const token = await loadOrCreateToken();
 
-runtime.on("connection.update", () => noteStatusChange());
-runtime.on("messages.upsert", onMessagesUpsert);
-seedLastMessage();
-
-recordEvent("host_started", `data=${dataDir}`);
+recordEvent("host_started", `data=${dataDir}, accounts=${host.accounts.size}`);
 startAdminServer(token);
 
 if (await claimOwnership()) {
-  if (existsSync(runtime.summary().authDir) && runtime.hasSavedCreds()) {
-    await connect({ link: false }).catch((error) => recordEvent("connect_failed", error.message));
-  } else {
-    recordEvent("not_linked", "open the menu bar app and choose Connect to scan a QR code");
+  for (const account of host.accounts.values()) {
+    if (account.runtime.hasSavedCreds()) {
+      await account
+        .connect({ link: false })
+        .catch((error) => recordEvent("connect_failed", error.message, account));
+    } else if (account.main) {
+      recordEvent("not_linked", "open the menu bar app and choose Connect to scan a QR code", account);
+    }
   }
 }
 
@@ -523,8 +710,10 @@ setInterval(() => {
   watchdog()
     .then(() => noteStatusChange())
     .catch((error) => log(`watchdog failed: ${error.message}`));
-}, OWNER_RETRY_MS / 6);
+}, WATCHDOG_MS);
 
 setInterval(() => {
-  processOutbox().catch((error) => log(`outbox failed: ${error.message}`));
+  for (const account of host.accounts.values()) {
+    account.processOutbox().catch((error) => log(`[${account.id}] outbox failed: ${error.message}`));
+  }
 }, OUTBOX_POLL_MS);
