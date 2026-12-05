@@ -68,9 +68,37 @@ const host = {
 
 const PREVIEW_WORDS = 20;
 
+// Not something anyone "sent": skip these when picking the last message.
+const SILENT_TYPES = new Set([
+  "reactionMessage",
+  "protocolMessage",
+  "senderKeyDistributionMessage",
+  "messageContextInfo",
+  "pollUpdateMessage",
+  "editedMessage",
+  "keepInChatMessage",
+  "unknown"
+]);
+
+const TYPE_LABELS = {
+  imageMessage: "Photo",
+  videoMessage: "Video",
+  audioMessage: "Voice note",
+  pttMessage: "Voice note",
+  documentMessage: "Document",
+  documentWithCaptionMessage: "Document",
+  stickerMessage: "Sticker",
+  contactMessage: "Contact",
+  contactsArrayMessage: "Contacts",
+  locationMessage: "Location",
+  liveLocationMessage: "Live location",
+  pollCreationMessage: "Poll",
+  pollCreationMessageV3: "Poll"
+};
+
 function preview(text, type) {
   if (!text) {
-    return `[${type ?? "message"}]`;
+    return `[${TYPE_LABELS[type] ?? type ?? "message"}]`;
   }
   const words = text.trim().split(/\s+/);
   return words.slice(0, PREVIEW_WORDS).join(" ") + (words.length > PREVIEW_WORDS ? " …" : "");
@@ -96,7 +124,7 @@ function rememberLastMessage(entry) {
 function seedLastMessage() {
   for (const [chatId, list] of Object.entries(runtime.store.data.messages ?? {})) {
     for (const message of list ?? []) {
-      if (!isIncoming(chatId, message.fromMe)) continue;
+      if (!isIncoming(chatId, message.fromMe) || (!message.text && SILENT_TYPES.has(message.messageType))) continue;
       rememberLastMessage({
         timestamp: message.timestamp ?? 0,
         chatId,
@@ -115,13 +143,16 @@ function onMessagesUpsert({ messages = [] } = {}) {
   for (const message of messages) {
     const chatId = message?.key?.remoteJid;
     if (!isIncoming(chatId, message?.key?.fromMe)) continue;
+    const type = extractMessageType(message.message);
+    const text = extractMessageText(message.message);
+    if (!text && SILENT_TYPES.has(type)) continue;
     rememberLastMessage({
       timestamp: normalizeTimestamp(message.messageTimestamp) ?? Math.floor(Date.now() / 1000),
       chatId,
       chatName: chatName(chatId),
       isGroup: chatId.endsWith("@g.us"),
       from: message.pushName || message.key?.participant || chatName(chatId),
-      preview: preview(extractMessageText(message.message), extractMessageType(message.message)),
+      preview: preview(text, type),
       live: true
     });
   }

@@ -104,7 +104,7 @@ struct ConnectionCard: View {
             HStack(spacing: 8) {
                 primaryButton
                 if model.status?.hasCreds == true {
-                    Button { confirmDisconnect = true } label: { Label("Disconnect", systemImage: "link.badge.plus") }
+                    Button { confirmDisconnect = true } label: { Label("Disconnect", systemImage: "xmark.circle") }
                         .buttonStyle(PillButton(color: Theme.red))
                         .help("Unlink this Mac from your WhatsApp account")
                 }
