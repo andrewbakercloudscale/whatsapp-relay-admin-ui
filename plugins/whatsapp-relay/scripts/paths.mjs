@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -8,9 +9,19 @@ export const pluginRoot = path.resolve(scriptDir, "..");
 export const repoRoot = path.resolve(pluginRoot, "..", "..");
 // WHATSAPP_RELAY_DATA_DIR lets the relay host, the MCP server and the admin
 // app share one data directory regardless of which checkout launched them.
+// Without it, use the installer's data dir when there is one, so the CLI scripts
+// see the same session as the service.
+const installedDataDir = path.join(
+  process.env.HOME ?? "",
+  "Library",
+  "Application Support",
+  "WhatsAppRelay"
+);
 export const dataDir = process.env.WHATSAPP_RELAY_DATA_DIR
   ? path.resolve(process.env.WHATSAPP_RELAY_DATA_DIR)
-  : path.join(pluginRoot, "data");
+  : existsSync(path.join(installedDataDir, "auth", "creds.json"))
+    ? installedDataDir
+    : path.join(pluginRoot, "data");
 export const authDir = path.join(dataDir, "auth");
 export const storeFile = path.join(dataDir, "store.json");
 export const runtimeFile = path.join(dataDir, "runtime.json");
