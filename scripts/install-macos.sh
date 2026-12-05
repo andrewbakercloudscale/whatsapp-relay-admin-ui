@@ -5,7 +5,7 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: bash scripts/install-macos.sh [--no-codex] [--no-migrate] [--help]
+Usage: bash scripts/install-macos.sh [--no-codex] [--no-claude] [--no-migrate] [--help]
 
   1. Copies auth + message cache from the old Codex install
      (~/.codex/plugins/whatsapp-relay) into this checkout's data dir, once.
@@ -15,8 +15,11 @@ Usage: bash scripts/install-macos.sh [--no-codex] [--no-migrate] [--help]
   3. Builds "WhatsApp Relay UI.app" into ~/Applications and starts it.
   4. Points Codex's whatsapp-relay plugin at this checkout (backups: *.bak-<ts>).
      Restart Codex afterwards.
+  5. Adds the same MCP server to Claude Code (user scope) and Claude Desktop,
+     if they are installed. Restart them afterwards.
 
   --no-codex    skip step 4
+  --no-claude   skip step 5
   --no-migrate  skip step 1
 USAGE
 }
@@ -285,6 +288,47 @@ register_codex_plugin() {
   fi
 }
 
+# Anthropic clients speak the same stdio MCP protocol, so they run the same server;
+# it talks to the one relay host, so several clients never fight over the socket.
+mcp_server_json() {
+  local node="$1"
+  "${node}" -e '
+    const [node, script, dataDir] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({
+      type: "stdio", command: node, args: [script],
+      env: { WHATSAPP_RELAY_DATA_DIR: dataDir },
+    }));
+  ' "${node}" "${PLUGIN_DIR}/scripts/mcp-server.mjs" "${DATA_DIR}"
+}
+
+register_claude() {
+  local node="$1" server claude_bin
+  server="$(mcp_server_json "${node}")"
+
+  claude_bin="$(command -v claude || true)"
+  [[ -z "${claude_bin}" && -x "${HOME}/.local/bin/claude" ]] && claude_bin="${HOME}/.local/bin/claude"
+  if [[ -n "${claude_bin}" ]]; then
+    log "Adding whatsapp-relay to Claude Code (user scope)"
+    (cd / && "${claude_bin}" mcp remove --scope user whatsapp-relay >/dev/null 2>&1 || true)
+    (cd / && "${claude_bin}" mcp add-json --scope user whatsapp-relay "${server}" >/dev/null) \
+      || log "Could not add it to Claude Code; run: claude mcp add-json --scope user whatsapp-relay '${server}'"
+  fi
+
+  local desktop="${HOME}/Library/Application Support/Claude/claude_desktop_config.json"
+  if [[ -d "$(dirname "${desktop}")" ]]; then
+    log "Adding whatsapp-relay to Claude Desktop"
+    [[ -f "${desktop}" ]] && cp -p "${desktop}" "${desktop}.bak-${STAMP}"
+    "${node}" -e '
+      const fs = require("fs");
+      const [file, server] = process.argv.slice(1);
+      const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8") || "{}") : {};
+      const { type, ...entry } = JSON.parse(server);
+      data.mcpServers = { ...(data.mcpServers ?? {}), "whatsapp-relay": entry };
+      fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+    ' "${desktop}" "${server}"
+  fi
+}
+
 wait_for_host() {
   local attempt
   for attempt in $(seq 1 20); do
@@ -298,10 +342,11 @@ wait_for_host() {
 }
 
 main() {
-  local do_codex=1 do_migrate=1 arg
+  local do_codex=1 do_claude=1 do_migrate=1 arg
   for arg in "$@"; do
     case "${arg}" in
       --no-codex) do_codex=0 ;;
+      --no-claude) do_claude=0 ;;
       --no-migrate) do_migrate=0 ;;
       -h|--help) usage; exit 0 ;;
       *) usage; die "unknown option ${arg}" ;;
@@ -317,8 +362,9 @@ main() {
   wait_for_host
   build_app
   (( do_codex )) && repoint_codex "${node}"
+  (( do_claude )) && register_claude "${node}"
 
-  log "Done. Restart Codex so it loads the plugin from this checkout."
+  log "Done. Restart Codex, Claude Code and Claude Desktop so they load whatsapp-relay."
 }
 
 main "$@"

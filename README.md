@@ -1,6 +1,6 @@
 # WhatsApp Relay UI — always-on host + menu bar admin
 
-Keeps OpenAI Codex connected to your WhatsApp. One always-on background service owns the
+Keeps OpenAI Codex, Claude Code and Claude Desktop connected to your WhatsApp. One always-on background service owns the
 WhatsApp session, and a menu bar app shows whether it is up (green / orange / red), the
 last message that came in, a QR screen to link, and an alert when it drops.
 
@@ -14,15 +14,20 @@ Fork of [abuiles/codex-whatsapp-relay](https://github.com/abuiles/codex-whatsapp
 curl -fsSL https://raw.githubusercontent.com/andrewbakercloudscale/whatsapp-relay-ui/main/get.sh | bash
 ```
 
-Then **restart Codex**. Run the same line again to update.
+Then **restart Codex / Claude Code / Claude Desktop**. Run the same line again to update.
 
 - Needs macOS 14+, git, Node.js 20+ (`brew install node@20`) and the Xcode command line
   tools (`xcode-select --install`).
 - It downloads to `~/.local/share/whatsapp-relay-ui`, installs the service (starts at
   login, restarted if it ever exits), builds `~/Applications/WhatsApp Relay UI.app`, and
-  registers Codex's `whatsapp-relay` plugin (adding it to Codex on a new Mac). An existing WhatsApp session (from the original
+  registers Codex's `whatsapp-relay` plugin (adding it to Codex on a new Mac), and adds the
+  same `whatsapp-relay` MCP server to Claude Code (user scope) and Claude Desktop if they
+  are installed. All clients share the one host, so they never knock each other off. An existing WhatsApp session (from the original
   plugin or an earlier install) is copied over, so there is no new QR scan.
-- Options: `... | bash -s -- --no-codex` (leave Codex alone), `--no-migrate`.
+- Options: `... | bash -s -- --no-codex` (leave Codex alone), `--no-claude` (leave Claude
+  alone), `--no-migrate`.
+- Reading and sending work from every client. The WhatsApp → Codex *controller* tools
+  (drive a Codex session from your phone) are Codex-only.
 - New Mac, or not linked yet? The app opens its window with a QR code as soon as it starts:
   scan it from WhatsApp → Settings → Linked Devices → Link a Device. (Or menu bar icon →
   **Connect with QR**.)
@@ -61,7 +66,9 @@ and overwrote the others' copies.
 ## Where things are
 
 The installer points `~/.agents/plugins/marketplace.json`, `~/.codex/config.toml` and the
-cached plugin's `.mcp.json` at the checkout (backups `*.bak-<timestamp>`).
+cached plugin's `.mcp.json` at the checkout, and adds `whatsapp-relay` to `~/.claude.json`
+(via `claude mcp add-json --scope user`) and
+`~/Library/Application Support/Claude/claude_desktop_config.json` (backups `*.bak-<timestamp>`).
 
 - Session and cache: `~/Library/Application Support/WhatsAppRelayUI`
 
