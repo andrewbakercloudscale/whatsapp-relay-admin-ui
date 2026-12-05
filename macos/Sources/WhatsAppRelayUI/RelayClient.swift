@@ -22,6 +22,8 @@ struct HostEvent: Decodable, Hashable {
     let at: String
     let kind: String
     let detail: String?
+    /// Account id the event is about; nil for service-wide events.
+    let account: String?
 }
 
 struct DisconnectInfo: Decodable, Hashable {
@@ -39,8 +41,11 @@ struct LastMessage: Decodable, Hashable {
     let live: Bool
 }
 
-struct HostStatus: Decodable {
-    let pid: Int
+/// One linked WhatsApp account (phone number) and its connection.
+struct AccountStatus: Decodable, Identifiable, Hashable {
+    let id: String
+    let label: String
+    let main: Bool
     let status: String
     let health: String
     let user: String?
@@ -50,12 +55,41 @@ struct HostStatus: Decodable {
     let lastDisconnect: DisconnectInfo?
     let qr: String?
     let qrExpiresAt: String?
-    let blockedBy: String?
     let recentChatCount: Int?
     let lastMessage: LastMessage?
     let lastActivityAt: String?
+}
+
+struct HostStatus: Decodable {
+    let pid: Int
+    // Main account, kept at the top level by the host for older clients.
+    let status: String
+    let health: String
+    let user: String?
+    let userName: String?
+    let hasCreds: Bool
+    let connectedAt: String?
+    let lastDisconnect: DisconnectInfo?
+    let qr: String?
+    let qrExpiresAt: String?
+    let recentChatCount: Int?
+    let lastMessage: LastMessage?
+    let lastActivityAt: String?
+
+    let overallHealth: String?
+    let accounts: [AccountStatus]?
+    let blockedBy: String?
     let hostStartedAt: String?
     let events: [HostEvent]
+
+    /// Every account, main first; a host from before multi-account reports just one.
+    var allAccounts: [AccountStatus] {
+        if let accounts, !accounts.isEmpty { return accounts }
+        return [AccountStatus(id: "main", label: "Main", main: true, status: status, health: health, user: user,
+                              userName: userName, hasCreds: hasCreds, connectedAt: connectedAt,
+                              lastDisconnect: lastDisconnect, qr: qr, qrExpiresAt: qrExpiresAt,
+                              recentChatCount: recentChatCount, lastMessage: lastMessage, lastActivityAt: lastActivityAt)]
+    }
 }
 
 enum RelayError: LocalizedError {
@@ -65,7 +99,7 @@ enum RelayError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .serviceDown(let why): return "Relay service is not running (\(why))."
-        case .http(let code, let message): return "Relay host error \(code): \(message)"
+        case .http(let code, let message): return message.isEmpty ? "Relay host error \(code)" : message
         }
     }
 }
@@ -79,11 +113,20 @@ struct RelayClient {
     }()
 
     func status() async throws -> HostStatus { try await call("GET", "/v1/status") }
-    func connect() async throws -> HostStatus { try await call("POST", "/v1/connect") }
-    func reconnect() async throws -> HostStatus { try await call("POST", "/v1/reconnect") }
-    func disconnect() async throws -> HostStatus { try await call("POST", "/v1/disconnect") }
+    func connect(_ id: String) async throws -> HostStatus { try await call("POST", "/v1/accounts/\(escape(id))/connect") }
+    func reconnect(_ id: String) async throws -> HostStatus { try await call("POST", "/v1/accounts/\(escape(id))/reconnect") }
+    func disconnect(_ id: String) async throws -> HostStatus { try await call("POST", "/v1/accounts/\(escape(id))/disconnect") }
+    func addAccount(label: String) async throws -> HostStatus { try await call("POST", "/v1/accounts", body: ["label": label]) }
+    func renameAccount(_ id: String, label: String) async throws -> HostStatus {
+        try await call("PATCH", "/v1/accounts/\(escape(id))", body: ["label": label])
+    }
+    func removeAccount(_ id: String) async throws -> HostStatus { try await call("DELETE", "/v1/accounts/\(escape(id))") }
 
-    private func call(_ method: String, _ path: String) async throws -> HostStatus {
+    private func escape(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? id
+    }
+
+    private func call(_ method: String, _ path: String, body: [String: String]? = nil) async throws -> HostStatus {
         guard let token = try? String(contentsOf: RelayConfig.tokenFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty
         else { throw RelayError.serviceDown("no token file yet") }
@@ -91,6 +134,10 @@ struct RelayClient {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(RelayConfig.port)\(path)")!)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
 
         let data: Data
         let response: URLResponse

@@ -4,8 +4,19 @@ import Foundation
 import ServiceManagement
 import UserNotifications
 
-enum Health {
-    case healthy, working, broken, unknown
+enum Health: Int, Comparable {
+    case healthy, working, unknown, broken
+
+    init(_ word: String?) {
+        switch word {
+        case "healthy": self = .healthy
+        case "working": self = .working
+        case "broken": self = .broken
+        default: self = .unknown
+        }
+    }
+
+    static func < (lhs: Health, rhs: Health) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
 @MainActor
@@ -16,13 +27,18 @@ final class RelayModel: ObservableObject {
     @Published var actionMessage: String?
     @Published var busy = false
 
-    /// Set when someone asked for a QR; the window then stays on the QR until linked.
-    @Published var linking = false
+    /// Account someone asked a QR for; the window stays on its QR until it links.
+    @Published var linkingAccountId: String?
+    /// The window shows the "add account" form.
+    @Published var addingAccount = false
+    @Published var newAccountName = ""
 
     private let client = RelayClient()
     private var timer: Timer?
-    private var brokenSince: Date?
-    private var notifiedForThisOutage = false
+    private var brokenSince: [String: Date] = [:]
+    private var notified: Set<String> = []
+    private var serviceBrokenSince: Date?
+    private var serviceNotified = false
     private let launchedAt = Date()
     private var loginCheckDone = false
     private var autoLinkDone = false
@@ -34,52 +50,82 @@ final class RelayModel: ObservableObject {
 
     var onNeedsAttention: (() -> Void)?
 
+    var accounts: [AccountStatus] { status?.allAccounts ?? [] }
+    var isMultiAccount: Bool { accounts.count > 1 }
+
+    func account(_ id: String?) -> AccountStatus? {
+        guard let id else { return nil }
+        return accounts.first { $0.id == id }
+    }
+
+    /// The account whose QR the window shows: the one being linked, else any waiting for a scan.
+    var linkingAccount: AccountStatus? {
+        if let account = account(linkingAccountId), account.status != "connected" { return account }
+        return accounts.first { $0.qr != nil }
+    }
+
+    /// Worst of all accounts: one broken number turns the icon red.
     var health: Health {
         if serviceError != nil { return .broken }
-        switch status?.health {
-        case "healthy": return .healthy
-        case "working": return .working
-        case "broken": return .broken
-        default: return .unknown
-        }
+        if status?.blockedBy != nil { return .broken }
+        return accounts.map { Health($0.health) }.max() ?? .unknown
     }
 
     var headline: String {
         if serviceError != nil { return "Relay service not running" }
-        guard let status else { return "Checking…" }
-        switch status.status {
+        if status?.blockedBy != nil { return "Blocked by another relay process" }
+        guard status != nil else { return "Checking…" }
+        if accounts.count == 1, let only = accounts.first { return Self.headline(only) }
+        let down = accounts.filter { $0.status != "connected" }
+        if down.isEmpty { return "All \(accounts.count) accounts connected" }
+        return down.map { "\($0.label): \(Self.shortStatus($0).lowercased())" }.joined(separator: ", ")
+    }
+
+    var shortStatus: String {
+        if serviceError != nil { return "Service down" }
+        if status?.blockedBy != nil { return "Blocked" }
+        guard status != nil else { return "Checking" }
+        if accounts.count == 1, let only = accounts.first { return Self.shortStatus(only) }
+        let connected = accounts.filter { $0.status == "connected" }.count
+        return connected == accounts.count ? "All connected" : "\(connected) of \(accounts.count) up"
+    }
+
+    static func headline(_ account: AccountStatus) -> String {
+        switch account.status {
         case "connected": return "Connected"
         case "connecting": return "Connecting…"
         case "awaiting_qr_scan": return "Waiting for QR scan"
         case "not_linked": return "Not linked — scan a QR code"
         case "stopped": return "Stopped"
         case "blocked": return "Blocked by another relay process"
-        case "disconnected": return "Disconnected (\(status.lastDisconnect?.label ?? "unknown"))"
-        default: return status.status
+        case "disconnected": return "Disconnected (\(describeDisconnect(account.lastDisconnect?.label ?? "unknown")))"
+        default: return account.status
         }
     }
 
-    var shortStatus: String {
-        if serviceError != nil { return "Service down" }
-        switch status?.status {
+    static func shortStatus(_ account: AccountStatus) -> String {
+        switch account.status {
         case "connected": return "Connected"
         case "connecting": return "Connecting"
         case "awaiting_qr_scan": return "Scan QR"
         case "not_linked": return "Not linked"
         case "blocked": return "Blocked"
-        case nil: return "Checking"
         default: return "Disconnected"
         }
     }
 
-    var needsLink: Bool {
-        guard let status else { return false }
-        return !status.hasCreds || status.status == "not_linked" || status.status == "awaiting_qr_scan"
+    static func needsLink(_ account: AccountStatus) -> Bool {
+        !account.hasCreds || account.status == "not_linked" || account.status == "awaiting_qr_scan"
     }
 
-    /// Disconnects in the events the host still remembers.
-    var dropsToday: Int? {
-        status?.events.filter { $0.kind == "status:disconnected" }.count
+    /// Disconnects of this account in the events the host still remembers.
+    func drops(_ account: AccountStatus) -> Int {
+        (status?.events ?? []).filter { $0.kind == "status:disconnected" && ($0.account ?? "main") == account.id }.count
+    }
+
+    func label(forAccountId id: String?) -> String? {
+        guard let id else { return nil }
+        return account(id)?.label ?? id
     }
 
     static func describeDisconnect(_ label: String) -> String {
@@ -116,7 +162,11 @@ final class RelayModel: ObservableObject {
         case "logged_out_by_phone": return ("Removed from the phone", "iphone.slash", Theme.red)
         case "reclaiming": return ("Taking the session back", "arrow.uturn.backward.circle.fill", Theme.amber)
         case "blocked": return ("Blocked: \(detail)", "lock.fill", Theme.red)
-        case "sent": return ("Sent a message for Codex", "paperplane.fill", Theme.teal)
+        case "sent": return ("Sent a message for Codex/Claude", "paperplane.fill", Theme.teal)
+        case "account_added": return ("Account added", "plus.circle.fill", Theme.blue)
+        case "account_removed": return ("Account removed: \(detail.split(separator: ";").first.map(String.init) ?? "")", "minus.circle.fill", Theme.slate)
+        case "account_renamed": return ("Renamed to \(detail)", "pencil.circle.fill", Theme.blue)
+        case "duplicate_account": return ("Already linked: \(detail)", "exclamationmark.triangle.fill", Theme.amber)
         default: return (event.kind.replacingOccurrences(of: "_", with: " ") + (detail.isEmpty ? "" : " — \(detail)"), "circle.fill", Theme.slate)
         }
     }
@@ -134,7 +184,9 @@ final class RelayModel: ObservableObject {
             let latest = try await client.status()
             status = latest
             serviceError = nil
-            if latest.status == "connected" && linking { linking = false }
+            if let id = linkingAccountId, account(id)?.status == "connected" || account(id) == nil {
+                linkingAccountId = nil
+            }
         } catch {
             serviceError = error.localizedDescription
         }
@@ -147,11 +199,12 @@ final class RelayModel: ObservableObject {
 
         // Never linked (a new install, or after Disconnect): open the window and ask for a
         // QR code straight away, rather than waiting for the login check.
-        if !autoLinkDone, serviceError == nil, let status, !status.hasCreds, status.status == "not_linked" {
+        if !autoLinkDone, serviceError == nil, let main = accounts.first(where: { $0.main }),
+           !main.hasCreds, main.status == "not_linked" {
             autoLinkDone = true
             loginCheckDone = true
             onNeedsAttention?()
-            Task { await connect() }
+            Task { await connect(main.id) }
             return
         }
 
@@ -160,41 +213,88 @@ final class RelayModel: ObservableObject {
             loginCheckDone = true
             if health == .broken || health == .unknown {
                 notify(title: "WhatsApp Relay needs attention", body: headline)
-                notifiedForThisOutage = true
+                serviceNotified = serviceError != nil
+                for account in accounts where Health(account.health) == .broken { notified.insert(account.id) }
                 onNeedsAttention?()
             }
         }
 
-        if health == .broken {
-            if brokenSince == nil { brokenSince = now }
-            if !notifiedForThisOutage, let since = brokenSince, now.timeIntervalSince(since) > outageGrace {
-                notifiedForThisOutage = true
+        // The service itself.
+        if serviceError != nil {
+            if serviceBrokenSince == nil { serviceBrokenSince = now }
+            if !serviceNotified, let since = serviceBrokenSince, now.timeIntervalSince(since) > outageGrace {
+                serviceNotified = true
                 notify(title: "WhatsApp Relay is down", body: headline)
                 onNeedsAttention?()
             }
-        } else if health == .healthy {
-            if notifiedForThisOutage {
-                notify(title: "WhatsApp Relay is back", body: status?.user.map { "Connected as \(Self.prettyUser($0))" } ?? "Connected")
+            return
+        }
+        if serviceNotified { notify(title: "WhatsApp Relay service is back", body: shortStatus) }
+        serviceBrokenSince = nil
+        serviceNotified = false
+
+        // Each account on its own, so one number dropping is reported by name.
+        for account in accounts {
+            let name = isMultiAccount ? "WhatsApp (\(account.label))" : "WhatsApp Relay"
+            switch Health(account.health) {
+            case .broken:
+                if brokenSince[account.id] == nil { brokenSince[account.id] = now }
+                if !notified.contains(account.id), let since = brokenSince[account.id], now.timeIntervalSince(since) > outageGrace {
+                    notified.insert(account.id)
+                    notify(title: "\(name) is down", body: Self.headline(account))
+                    onNeedsAttention?()
+                }
+            case .healthy:
+                if notified.contains(account.id) {
+                    notify(title: "\(name) is back", body: account.user.map { "Connected as \(Self.prettyUser($0))" } ?? "Connected")
+                }
+                brokenSince[account.id] = nil
+                notified.remove(account.id)
+            default:
+                break
             }
-            brokenSince = nil
-            notifiedForThisOutage = false
         }
     }
 
     // MARK: Actions
 
-    func connect() async {
-        linking = true
-        await perform("Requesting QR code…") { try await self.client.connect() }
+    func connect(_ id: String) async {
+        linkingAccountId = id
+        await perform("Requesting QR code…") { try await self.client.connect(id) }
     }
 
-    func reconnect() async {
-        await perform("Reconnecting…") { try await self.client.reconnect() }
+    func reconnect(_ id: String) async {
+        await perform("Reconnecting…") { try await self.client.reconnect(id) }
     }
 
-    func disconnect() async {
-        linking = false
-        await perform("Unlinking…") { try await self.client.disconnect() }
+    func disconnect(_ id: String) async {
+        if linkingAccountId == id { linkingAccountId = nil }
+        await perform("Unlinking…") { try await self.client.disconnect(id) }
+    }
+
+    func addAccount() async {
+        let name = newAccountName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { actionMessage = "Give the account a name, e.g. Work."; return }
+        let before = Set(accounts.map(\.id))
+        await perform("Adding \(name)…") { try await self.client.addAccount(label: name) }
+        if let added = accounts.first(where: { !before.contains($0.id) }) {
+            linkingAccountId = added.id
+            addingAccount = false
+            newAccountName = ""
+        }
+    }
+
+    func renameAccount(_ id: String, to label: String) async {
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        await perform("Renaming…") { try await self.client.renameAccount(id, label: name) }
+    }
+
+    func removeAccount(_ id: String) async {
+        if linkingAccountId == id { linkingAccountId = nil }
+        brokenSince[id] = nil
+        notified.remove(id)
+        await perform("Removing…") { try await self.client.removeAccount(id) }
     }
 
     func restartService() async {

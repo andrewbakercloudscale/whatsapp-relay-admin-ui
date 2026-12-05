@@ -56,117 +56,192 @@ struct HeaderView: View {
 
     private var subtitle: String {
         var parts = ["v\(AppInfo.version)"]
-        if let user = model.status?.user {
-            parts.append(model.status?.userName.map { "\($0) · \(RelayModel.prettyUser(user))" } ?? RelayModel.prettyUser(user))
+        if model.isMultiAccount {
+            parts.append("\(model.accounts.count) accounts")
+        } else if let only = model.accounts.first, let user = only.user {
+            parts.append(only.userName.map { "\($0) · \(RelayModel.prettyUser(user))" } ?? RelayModel.prettyUser(user))
         }
         return parts.joined(separator: "  ·  ")
     }
 }
 
-// MARK: Cards
-
-struct ConnectionCard: View {
+/// Service-wide problems and the result of the last button press.
+struct NoticeView: View {
     @ObservedObject var model: RelayModel
-    var showQR: () -> Void
-    @State private var confirmDisconnect = false
 
     var body: some View {
-        Card(title: "Connection", symbol: "antenna.radiowaves.left.and.right", tint: model.health.color,
-             trailing: model.busy ? AnyView(ProgressView().controlSize(.small)) : nil) {
-            Text(model.headline).font(.body.weight(.semibold)).foregroundStyle(model.health.color)
+        if model.serviceError != nil || model.status?.blockedBy != nil || model.actionMessage != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                if let error = model.serviceError {
+                    Label(error, systemImage: "exclamationmark.octagon.fill")
+                        .font(.callout).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
+                    Button { Task { await model.restartService() } } label: { Label("Start service", systemImage: "play.fill") }
+                        .buttonStyle(FilledButton(color: Theme.brand))
+                }
+                if let blocked = model.status?.blockedBy {
+                    Label("The WhatsApp session is held by \(blocked).", systemImage: "lock.fill")
+                        .font(.callout).foregroundStyle(Theme.red)
+                }
+                if let message = model.actionMessage {
+                    HStack(spacing: 6) {
+                        if model.busy { ProgressView().controlSize(.small) }
+                        Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.slate.opacity(0.1)))
+        }
+    }
+}
+
+// MARK: Account card
+
+/// One WhatsApp account: its connection, the last message in, and its buttons.
+struct AccountCard: View {
+    @ObservedObject var model: RelayModel
+    let account: AccountStatus
+    var compact = false
+    var showQR: () -> Void
+    @State private var confirmDisconnect = false
+    @State private var confirmRemove = false
+    @State private var renaming = false
+    @State private var newName = ""
+
+    private var health: Health { Health(account.health) }
+
+    var body: some View {
+        Card(title: title, symbol: account.main ? "person.crop.circle.fill" : "person.crop.circle.badge.plus",
+             tint: health.color, trailing: AnyView(Pill(text: RelayModel.shortStatus(account), color: health.color))) {
+            if renaming {
+                HStack(spacing: 6) {
+                    TextField("Account name", text: $newName).textFieldStyle(.roundedBorder)
+                        .onSubmit(saveName)
+                    Button("Save", action: saveName).buttonStyle(FilledButton(color: Theme.blue))
+                    Button("Cancel") { renaming = false }.buttonStyle(PillButton(color: Theme.slate))
+                }
+            }
+
+            if let user = account.user {
+                Text(account.userName.map { "\($0) · \(RelayModel.prettyUser(user))" } ?? RelayModel.prettyUser(user))
+                    .font(.callout.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if account.status != "connected" {
+                Text(RelayModel.headline(account)).font(.body.weight(.semibold)).foregroundStyle(health.color)
+            }
 
             HStack(spacing: 6) {
-                if let since = RelayModel.relativeTime(model.status?.connectedAt), model.status?.status == "connected" {
+                if let since = RelayModel.relativeTime(account.connectedAt), account.status == "connected" {
                     Pill(text: "Up \(since.replacingOccurrences(of: " ago", with: ""))", symbol: "clock", color: Theme.green)
                 }
-                if let chats = model.status?.recentChatCount {
+                if let chats = account.recentChatCount, account.hasCreds {
                     Pill(text: "\(chats) chats", symbol: "bubble.left.and.bubble.right", color: Theme.blue)
                 }
-                if let drops = model.dropsToday, drops > 0 {
+                let drops = model.drops(account)
+                if drops > 0 {
                     Pill(text: "\(drops) drop\(drops == 1 ? "" : "s") recently", symbol: "arrow.triangle.2.circlepath", color: Theme.amber)
                 }
             }
 
-            if let drop = model.status?.lastDisconnect, let label = drop.label, model.status?.status != "connected" {
+            if let drop = account.lastDisconnect, let label = drop.label, account.status != "connected", account.hasCreds {
                 Text("Last drop: \(RelayModel.describeDisconnect(label)) \(RelayModel.relativeTime(drop.at) ?? "")")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if let blocked = model.status?.blockedBy {
-                Text("The session is held by \(blocked).").font(.callout).foregroundStyle(Theme.red)
-            }
-            if let error = model.serviceError {
-                Text(error).font(.callout).foregroundStyle(Theme.red).fixedSize(horizontal: false, vertical: true)
-            }
-            if let message = model.actionMessage {
-                Text(message).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            if account.hasCreds {
+                LastMessageView(message: account.lastMessage, compact: compact)
             }
 
             HStack(spacing: 8) {
                 primaryButton
-                if model.status?.hasCreds == true {
+                if account.hasCreds {
                     Button { confirmDisconnect = true } label: { Label("Disconnect", systemImage: "xmark.circle") }
                         .buttonStyle(PillButton(color: Theme.red))
-                        .help("Unlink this Mac from your WhatsApp account")
+                        .help("Unlink this Mac from this WhatsApp account")
                 }
                 Spacer()
-                Button { Task { await model.restartService() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(PillButton(color: Theme.slate))
-                    .help("Restart the background service")
-                Button { model.openLog() } label: { Image(systemName: "doc.text.magnifyingglass") }
-                    .buttonStyle(PillButton(color: Theme.slate))
-                    .help("Open the service log")
+                Menu {
+                    Button("Rename…") { newName = account.label; renaming = true }
+                    if !account.main {
+                        Divider()
+                        Button("Remove account…", role: .destructive) { confirmRemove = true }
+                    }
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("More for this account")
             }
             .disabled(model.busy)
         }
-        .confirmationDialog("Unlink this Mac from WhatsApp?", isPresented: $confirmDisconnect) {
-            Button("Unlink", role: .destructive) { Task { await model.disconnect() } }
+        .confirmationDialog("Unlink \(account.label) from WhatsApp?", isPresented: $confirmDisconnect) {
+            Button("Unlink", role: .destructive) { Task { await model.disconnect(account.id) } }
         } message: {
-            Text("Codex loses WhatsApp access until you scan a new QR code. The old session files are kept aside, not deleted.")
+            Text("Codex and Claude lose access to this number until you scan a new QR code. The old session files are kept aside, not deleted.")
+        }
+        .confirmationDialog("Remove the \(account.label) account?", isPresented: $confirmRemove) {
+            Button("Remove", role: .destructive) { Task { await model.removeAccount(account.id) } }
+        } message: {
+            Text("Unlinks it from WhatsApp and moves its files to accounts.removed in the data folder.")
         }
     }
 
+    private var title: String {
+        model.isMultiAccount || !account.main ? account.label : "Connection"
+    }
+
+    private func saveName() {
+        renaming = false
+        Task { await model.renameAccount(account.id, to: newName) }
+    }
+
     @ViewBuilder private var primaryButton: some View {
-        if model.serviceError != nil {
-            Button { Task { await model.restartService() } } label: { Label("Start service", systemImage: "play.fill") }
-                .buttonStyle(FilledButton(color: Theme.brand))
-        } else if model.needsLink {
+        if RelayModel.needsLink(account) {
             Button {
+                model.linkingAccountId = account.id
                 showQR()
-                Task { await model.connect() }
+                Task { await model.connect(account.id) }
             } label: { Label("Connect with QR", systemImage: "qrcode") }
                 .buttonStyle(FilledButton(color: Theme.brand))
         } else {
-            Button { Task { await model.reconnect() } } label: { Label("Reconnect", systemImage: "bolt.horizontal.fill") }
+            Button { Task { await model.reconnect(account.id) } } label: { Label("Reconnect", systemImage: "bolt.horizontal.fill") }
                 .buttonStyle(FilledButton(color: Theme.blue))
-                .help("Drop the WhatsApp connection and open a fresh one")
+                .help("Drop this WhatsApp connection and open a fresh one")
         }
     }
 }
 
 /// Last incoming message: proof that traffic is actually flowing.
-struct LastMessageCard: View {
+struct LastMessageView: View {
     let message: LastMessage?
+    var compact = false
 
     var body: some View {
-        Card(title: "Last message in", symbol: "bubble.left.fill", tint: Theme.teal,
-             trailing: message.flatMap { m in RelayModel.clockTime(m.at).map { AnyView(Pill(text: $0, symbol: "clock", color: Theme.teal)) } }) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: "bubble.left.fill").font(.caption).foregroundStyle(Theme.teal)
+                Text("Last message in").font(.caption.weight(.semibold)).foregroundStyle(Theme.teal)
+                Spacer()
+                if let message, let clock = RelayModel.clockTime(message.at) {
+                    Text(clock).font(.caption.weight(.semibold)).foregroundStyle(Theme.teal)
+                }
+            }
             if let message {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(message.from).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(message.from).font(.callout.weight(.semibold)).lineLimit(1)
                     if message.isGroup {
                         Text("in \(message.chatName)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
                     if let ago = RelayModel.relativeTime(message.at) {
-                        Text(ago).font(.caption).foregroundStyle(.secondary)
+                        Text(ago).font(.caption).foregroundStyle(.secondary).fixedSize()
                     }
                 }
                 Text(message.preview)
                     .font(.callout)
-                    .lineLimit(3)
+                    .lineLimit(compact ? 2 : 3)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                if !message.live {
+                if !message.live && !compact {
                     Label("From the cache: nothing new since the service started.", systemImage: "info.circle")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -174,23 +249,43 @@ struct LastMessageCard: View {
                 Text("No incoming messages yet").font(.callout).foregroundStyle(.secondary)
             }
         }
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.teal.opacity(0.08)))
     }
 }
 
+// MARK: Linking
+
 struct LinkCard: View {
     @ObservedObject var model: RelayModel
+    let account: AccountStatus
 
     var body: some View {
-        Card(title: "Link this Mac", symbol: "qrcode.viewfinder", tint: Theme.brand) {
-            if let qr = model.status?.qr {
+        Card(title: account.main && !model.isMultiAccount ? "Link this Mac" : "Link \(account.label)",
+             symbol: "qrcode.viewfinder", tint: Theme.brand) {
+            if let qr = account.qr {
                 VStack(spacing: 8) {
                     QRCodeView(payload: qr).frame(width: 260, height: 260)
                     Text("WhatsApp → Settings → Linked Devices → Link a Device").font(.callout.weight(.semibold))
-                    if let expires = RelayModel.relativeTime(model.status?.qrExpiresAt) {
+                    if !account.main {
+                        Text("Scan it from the phone with the number you want to add as \(account.label).")
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    if let expires = RelayModel.relativeTime(account.qrExpiresAt) {
                         Text("The linking window closes \(expires).").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity)
+            } else if account.status == "not_linked" && account.qrExpiresAt == nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("The QR code expired before it was scanned.").font(.callout)
+                    HStack(spacing: 8) {
+                        Button { Task { await model.connect(account.id) } } label: { Label("Show a new QR code", systemImage: "qrcode") }
+                            .buttonStyle(FilledButton(color: Theme.brand))
+                        Button("Not now") { model.linkingAccountId = nil }
+                            .buttonStyle(PillButton(color: Theme.slate))
+                    }
+                }
             } else {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -201,17 +296,57 @@ struct LinkCard: View {
     }
 }
 
+/// Name a new account, then show its QR code.
+struct AddAccountCard: View {
+    @ObservedObject var model: RelayModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Card(title: "Add a WhatsApp account", symbol: "person.crop.circle.badge.plus", tint: Theme.blue) {
+            Text("Link another number (a work phone, a WhatsApp Business number). Codex and Claude can then read and send from it by name.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Name, e.g. Work", text: $model.newAccountName)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit { Task { await model.addAccount() } }
+            HStack(spacing: 8) {
+                Button { Task { await model.addAccount() } } label: { Label("Show QR code", systemImage: "qrcode") }
+                    .buttonStyle(FilledButton(color: Theme.brand))
+                    .disabled(model.newAccountName.trimmingCharacters(in: .whitespaces).isEmpty || model.busy)
+                Button("Cancel") { model.addingAccount = false; model.newAccountName = "" }
+                    .buttonStyle(PillButton(color: Theme.slate))
+            }
+        }
+        .onAppear { focused = true }
+    }
+}
+
+struct AddAccountButton: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("Add WhatsApp account", systemImage: "plus.circle.fill") }
+            .buttonStyle(PillButton(color: Theme.blue))
+            .help("Link another WhatsApp number")
+    }
+}
+
+// MARK: Events
+
 struct EventsCard: View {
-    let events: [HostEvent]
+    @ObservedObject var model: RelayModel
     var limit = 6
 
     var body: some View {
         Card(title: "Recent events", symbol: "list.bullet.rectangle.fill", tint: Theme.orange) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(events.suffix(limit).reversed(), id: \.self) { event in
+                ForEach((model.status?.events ?? []).suffix(limit).reversed(), id: \.self) { event in
                     let info = RelayModel.describeEvent(event)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: info.symbol).font(.caption.weight(.bold)).foregroundStyle(info.color).frame(width: 14)
+                        if model.isMultiAccount, let name = model.label(forAccountId: event.account) {
+                            Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        }
                         Text(info.text).font(.callout).lineLimit(1)
                         Spacer(minLength: 6)
                         Text(RelayModel.relativeTime(event.at) ?? "").font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -229,10 +364,14 @@ struct FooterView: View {
     var showWindow: (() -> Void)?
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
                 .toggleStyle(.checkbox).font(.callout)
             Spacer()
+            Button { Task { await model.restartService() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(PillButton(color: Theme.slate)).help("Restart the background service")
+            Button { model.openLog() } label: { Image(systemName: "doc.text.magnifyingglass") }
+                .buttonStyle(PillButton(color: Theme.slate)).help("Open the service log")
             Button { ShareApp.show() } label: { Image(systemName: "square.and.arrow.up") }
                 .buttonStyle(PillButton(color: Theme.blue)).help("Share with a friend")
             Button { AboutWindow.show() } label: { Image(systemName: "info.circle") }
@@ -257,21 +396,27 @@ struct MenuContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HeaderView(model: model)
-            ConnectionCard(model: model, showQR: openWindow)
+            NoticeView(model: model)
             if model.serviceError == nil {
-                LastMessageCard(message: model.status?.lastMessage)
+                ForEach(model.accounts) { account in
+                    AccountCard(model: model, account: account, compact: model.isMultiAccount, showQR: openWindow)
+                }
+                AddAccountButton {
+                    model.addingAccount = true
+                    openWindow()
+                }
             }
-            if let events = model.status?.events, !events.isEmpty {
-                EventsCard(events: events, limit: 4)
+            if !(model.status?.events ?? []).isEmpty {
+                EventsCard(model: model, limit: model.isMultiAccount ? 3 : 4)
             }
             FooterView(model: model, showWindow: openWindow)
         }
         .padding(14)
-        .frame(width: 400)
+        .frame(width: 420)
     }
 }
 
-/// Standalone window: shown on login when broken, and for QR linking.
+/// Standalone window: shown on login when broken, for QR linking and adding accounts.
 struct MainWindowView: View {
     @ObservedObject var model: RelayModel
 
@@ -279,21 +424,28 @@ struct MainWindowView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HeaderView(model: model)
-                if model.status?.qr != nil || (model.linking && model.status?.status != "connected") {
-                    LinkCard(model: model)
+                NoticeView(model: model)
+                if let linking = model.linkingAccount {
+                    LinkCard(model: model, account: linking)
+                } else if model.addingAccount {
+                    AddAccountCard(model: model)
                 }
-                ConnectionCard(model: model, showQR: {})
-                if model.serviceError == nil && model.status?.qr == nil {
-                    LastMessageCard(message: model.status?.lastMessage)
+                if model.serviceError == nil {
+                    ForEach(model.accounts) { account in
+                        AccountCard(model: model, account: account, showQR: {})
+                    }
+                    if !model.addingAccount {
+                        AddAccountButton { model.addingAccount = true }
+                    }
                 }
-                if let events = model.status?.events, !events.isEmpty {
-                    EventsCard(events: events, limit: 10)
+                if !(model.status?.events ?? []).isEmpty {
+                    EventsCard(model: model, limit: 10)
                 }
                 FooterView(model: model)
             }
             .padding(18)
         }
-        .frame(width: 460)
-        .frame(minHeight: 420, idealHeight: 640)
+        .frame(width: 480)
+        .frame(minHeight: 420, idealHeight: 680)
     }
 }
