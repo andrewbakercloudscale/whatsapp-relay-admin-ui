@@ -118,8 +118,13 @@ export function extractMessageType(message) {
     return "unknown";
   }
 
-  return Object.keys(payload)[0] ?? "unknown";
+  // Group messages often carry key/metadata fields alongside (and before) the real
+  // content, e.g. { senderKeyDistributionMessage, imageMessage }: skip those.
+  const keys = Object.keys(payload).filter((key) => payload[key] != null);
+  return keys.find((key) => !METADATA_KEYS.has(key)) ?? keys[0] ?? "unknown";
 }
+
+const METADATA_KEYS = new Set(["senderKeyDistributionMessage", "messageContextInfo"]);
 
 export function extractAudioMessage(message) {
   const payload = unwrapMessage(message);
